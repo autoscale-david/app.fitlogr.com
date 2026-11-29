@@ -1,0 +1,14 @@
+{
+  "scene_check": "An outdoor evening scene featuring a fire pit, string lights, and a building facade.",
+  "console_windows": [],
+  "portion_notes": null,
+  "classification": "ignore",
+  "is_meal": false,
+  "confidence": 1,
+  "meal_name": null,
+  "suggested_meal_type": null,
+  "notes": null,
+  "reason": "The photo shows an outdoor environment with a fire pit and no food, beverages, or workout equipment.",
+  "burn_kcal": 0,
+  "items": []
+}

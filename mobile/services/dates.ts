@@ -30,6 +30,14 @@ export function timestampToDate(value: number | null | undefined): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+/** Local midnight, `daysBack` calendar days before `date`. `0` is the start of that local day. */
+export function startOfLocalDay(date = new Date(), daysBack = 0): number {
+  const start = new Date(date);
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - daysBack);
+  return start.getTime();
+}
+
 export function addDays(dateISO: string, days: number): string {
   const date = parseLocalDate(dateISO);
   date.setDate(date.getDate() + days);

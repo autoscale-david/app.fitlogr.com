@@ -191,16 +191,18 @@ const KJ_PER_KCAL = 4.184;
 export type HealthProviderKind = "healthkit" | "health_connect" | "unsupported";
 
 /**
- * Expo Go (storeClient) on iOS must resolve to `unsupported` even when a
- * caller claims the native module loaded. That keeps the HealthKit require
- * off the startup path.
+ * Expo Go must stay `unsupported` even if a caller claims the native module loaded.
+ * A development build reports the same `storeClient` environment but has HealthKit;
+ * pass `expoGo: false` for that binary once the module has actually loaded.
  */
 export function resolveHealthProviderKind(input: {
   os: string;
   executionEnvironment?: string | null;
   nativeModuleLoaded: boolean;
+  expoGo?: boolean;
 }): HealthProviderKind {
-  if (input.os === "ios" && input.executionEnvironment === EXPO_GO_EXECUTION_ENVIRONMENT) return "unsupported";
+  if (input.os === "ios" && input.expoGo === true) return "unsupported";
+  if (input.os === "ios" && input.executionEnvironment === EXPO_GO_EXECUTION_ENVIRONMENT && input.expoGo !== false) return "unsupported";
   if (input.os === "ios") return input.nativeModuleLoaded ? "healthkit" : "unsupported";
   if (input.os === "android") return "health_connect";
   return "unsupported";

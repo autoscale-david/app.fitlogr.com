@@ -1,0 +1,37 @@
+{
+  "scene_check": "The image shows a pastry with jam and cream cheese filling on a small white plate lined with a paper napkin, alongside a takeaway coffee cup with latte art on a wooden table.",
+  "console_windows": [],
+  "portion_notes": "Standard cafe pastry ~120g; standard 12 fl oz whole milk latte.",
+  "classification": "meal",
+  "is_meal": true,
+  "confidence": 0.99,
+  "meal_name": "Pastry and Latte",
+  "suggested_meal_type": "breakfast",
+  "notes": null,
+  "reason": "The photo shows a pastry and a latte, which are edible food and a caloric beverage.",
+  "burn_kcal": null,
+  "items": [
+    {
+      "name": "Berry and Cheese Danish Pastry",
+      "quantity": 1,
+      "unit": "piece",
+      "estimated_grams": 120,
+      "protein_g": 5,
+      "carbs_g": 52,
+      "fat_g": 15,
+      "calories_kcal": 363,
+      "confidence": 0.95
+    },
+    {
+      "name": "Whole Milk Latte",
+      "quantity": 1,
+      "unit": "cup",
+      "estimated_grams": 355,
+      "protein_g": 8,
+      "carbs_g": 12,
+      "fat_g": 7,
+      "calories_kcal": 139,
+      "confidence": 0.95
+    }
+  ]
+}

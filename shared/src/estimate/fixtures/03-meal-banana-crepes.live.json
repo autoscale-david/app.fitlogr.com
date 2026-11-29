@@ -1,0 +1,70 @@
+{
+  "scene_check": "The image shows a plate of crepes garnished with banana slices, whipped cream, powdered sugar, and syrup, accompanied by plastic cutlery.",
+  "console_windows": [],
+  "portion_notes": "Standard 10-inch paper plate serving of folded crepes, ~220g crepes and filling, ~60g banana, ~30g whipped cream, ~30g maple syrup, and ~10g powdered sugar.",
+  "classification": "meal",
+  "is_meal": true,
+  "confidence": 0.99,
+  "meal_name": "Banana Crepes with Whipped Cream and Syrup",
+  "suggested_meal_type": "breakfast",
+  "notes": "Folded sweet crepes topped with sliced bananas, powdered sugar, syrup, and whipped cream.",
+  "reason": "The photo shows a prepared meal of crepes with toppings ready to be eaten.",
+  "burn_kcal": null,
+  "items": [
+    {
+      "name": "Crepes with filling",
+      "quantity": 1,
+      "unit": "serving",
+      "estimated_grams": 220,
+      "protein_g": 8,
+      "carbs_g": 52,
+      "fat_g": 12,
+      "calories_kcal": 348,
+      "confidence": 0.95
+    },
+    {
+      "name": "Sliced bananas",
+      "quantity": 60,
+      "unit": "g",
+      "estimated_grams": 60,
+      "protein_g": 1,
+      "carbs_g": 14,
+      "fat_g": 0,
+      "calories_kcal": 53,
+      "confidence": 0.95
+    },
+    {
+      "name": "Whipped cream",
+      "quantity": 30,
+      "unit": "g",
+      "estimated_grams": 30,
+      "protein_g": 1,
+      "carbs_g": 2,
+      "fat_g": 8,
+      "calories_kcal": 78,
+      "confidence": 0.9
+    },
+    {
+      "name": "Maple syrup",
+      "quantity": 30,
+      "unit": "g",
+      "estimated_grams": 30,
+      "protein_g": 0,
+      "carbs_g": 20,
+      "fat_g": 0,
+      "calories_kcal": 78,
+      "confidence": 0.9
+    },
+    {
+      "name": "Powdered sugar",
+      "quantity": 10,
+      "unit": "g",
+      "estimated_grams": 10,
+      "protein_g": 0,
+      "carbs_g": 10,
+      "fat_g": 0,
+      "calories_kcal": 39,
+      "confidence": 0.9
+    }
+  ]
+}

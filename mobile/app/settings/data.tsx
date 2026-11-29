@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ActivityIndicator, Alert, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { router } from "expo-router";
 import { SyncStatusBanner } from "../../components/AccountBanners";
 import { ImportHistoryCard } from "../../components/ImportHistoryCard";
 import { DetailScreen, ui } from "../../components/settingsUi";
@@ -21,8 +22,21 @@ export default function MyDataScreen() {
         lastSyncedAt={store.lastSyncedAt}
         syncing={store.syncing}
         error={store.syncError}
-        onRetry={() => void store.sync(true)}
+        onRetry={() => void store.sync(true, true)}
       />
+      {store.photoScan.active || store.photoScan.message ? <Text style={ui.body}>{store.photoScan.message}</Text> : null}
+      <Pressable style={ui.card} onPress={() => router.push("/settings/photos")}>
+        <Text style={ui.cardTitle}>Daily log</Text>
+        <Text style={ui.body}>Photos, meals, and health for each day.</Text>
+      </Pressable>
+      <Pressable style={ui.card} onPress={() => router.push("/settings/debug")}>
+        <Text style={ui.cardTitle}>Debug log</Text>
+        <Text style={ui.body}>Why a photo was sent, kept, or called offline.</Text>
+      </Pressable>
+      <Pressable style={ui.card} onPress={() => router.push("/setup")}>
+        <Text style={ui.cardTitle}>Finish setup</Text>
+        <Text style={ui.body}>Photos, Apple Health, alerts, and how far back to look.</Text>
+      </Pressable>
       <ImportHistoryCard signedIn={signedIn} />
 
       <View style={ui.card}>
@@ -67,7 +81,7 @@ export default function MyDataScreen() {
           <View style={styles.modalCard}>
             <Text style={ui.cardTitle}>Delete your fitlogr account?</Text>
             <Text style={ui.body}>
-              This permanently deletes your fitlogr profile, meals, health records, and settings. Your Google Photos library, including the fitlogr album and meal photos, will not be deleted.
+              This permanently deletes your fitlogr profile, meals, health records, and settings. Photos in your iPhone library are not deleted.
             </Text>
             <Pressable
               style={ui.danger}
