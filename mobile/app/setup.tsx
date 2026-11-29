@@ -3,6 +3,7 @@ import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, Vi
 import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getClassifier } from "../services/engine/classifier";
+import { isExpoGo } from "../services/expoGo";
 import { runPass } from "../services/engine/runPass";
 import { ensureNotificationPermission } from "../services/engine/notify";
 import { libraryAccess, type LibraryAccess } from "../services/photos/library";
@@ -90,7 +91,13 @@ export default function SetupScreen() {
       {step === 1 ? (
         <>
           <Text style={ui.body}>Only a photo that looks like food is sent, and only after you agree. Everything else stays on this phone.</Text>
-          {!classifier.available ? <Text style={ui.body}>Automatic scanning needs the fitlogr iPhone app. Adding a photo by hand still works.</Text> : null}
+          {!classifier.available ? (
+            <Text style={ui.body}>
+              {isExpoGo()
+                ? "Automatic scanning needs the fitlogr iPhone app. Adding a photo by hand still works."
+                : "On-device photo classifier is missing from this build. Rebuild and install the iPhone app. Adding a photo by hand still works."}
+            </Text>
+          ) : null}
           {photos === "denied" ? <Text style={ui.body}>Photo access is off. Turn on full access in Settings.</Text> : null}
           {photos === "limited" ? (
             <Text style={ui.body}>Limited access only sees photos you picked. New meals will be missed until you allow all photos.</Text>

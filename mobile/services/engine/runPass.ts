@@ -7,6 +7,7 @@ import { readSession } from "../session";
 import { syncAccount } from "../sync";
 import { recordPass } from "./activity";
 import { registerBackgroundPass } from "./background";
+import { debugLog } from "./debugLog";
 import { postAlerts } from "./notify";
 import { DEFAULT_HISTORY_DAYS, HISTORY_DAYS_KEY, runPhotoPipeline, type PhotoPassResult } from "./photoPass";
 import type { LoggedMeal, PipelineCounts } from "./pipeline";
@@ -109,9 +110,15 @@ function isLong(reason: PassReason): boolean {
 async function execute(request: PassRequest & { budgetMs: number }): Promise<PassResult> {
   const started = Date.now();
   const db = await openFitlogrDatabase();
-  if ((await readMode(db)) !== "account") return { ran: false, photos: null, error: null };
+  if ((await readMode(db)) !== "account") {
+    await debugLog(db, { area: "scan", message: `Pass skipped (${request.reason}): not signed in.`, detail: { reason: request.reason } });
+    return { ran: false, photos: null, error: null };
+  }
   const session = await readSession();
-  if (!session.refreshToken) return { ran: false, photos: null, error: null };
+  if (!session.refreshToken) {
+    await debugLog(db, { area: "scan", message: `Pass skipped (${request.reason}): session expired.`, detail: { reason: request.reason } });
+    return { ran: false, photos: null, error: null };
+  }
   const active = request.active !== false;
   try {
     await syncAccount(db, request.reason !== "foreground");
@@ -134,6 +141,12 @@ async function execute(request: PassRequest & { budgetMs: number }): Promise<Pas
     }
   }
   if ((await readSetting(db, "ai_photo_consent_version")) !== AI_PHOTO_CONSENT_VERSION) {
+    await debugLog(db, {
+      area: "scan",
+      message: `Photo scan skipped (${request.reason}): photo analysis consent not accepted yet.`,
+      detail: { reason: request.reason },
+    });
+    await recordPass(db, { reason: request.reason, durationMs: Date.now() - started, counts: null, error: "photo consent not accepted" });
     emit({ type: "state" });
     return { ran: true, photos: null, error: null };
   }
@@ -144,6 +157,7 @@ async function execute(request: PassRequest & { budgetMs: number }): Promise<Pas
       days: request.historyDays,
       budgetMs: request.budgetMs,
       ask: active && (request.reason === "setup" || request.reason === "manual"),
+      trigger: request.reason,
       signal: request.signal,
       onProgress: (counts) => emit({ type: "progress", counts, message: "" }),
       onMeal: () => emit({ type: "state" }),
@@ -155,6 +169,11 @@ async function execute(request: PassRequest & { budgetMs: number }): Promise<Pas
     if (caught instanceof SessionExpired) return { ran: false, photos: null, error: "session" };
     // The library or Health data can be unreadable while the phone is locked.
     error = caught instanceof Error ? caught.message : "This pass could not read the phone";
+    await debugLog(db, {
+      area: "scan",
+      message: `Pass failed (${request.reason}): ${error}`,
+      detail: { reason: request.reason, error },
+    });
   }
   await recordPass(db, { reason: request.reason, durationMs: Date.now() - started, counts: photos?.counts ?? null, error });
   if (request.reason === "foreground" || request.reason === "setup") void registerBackgroundPass();

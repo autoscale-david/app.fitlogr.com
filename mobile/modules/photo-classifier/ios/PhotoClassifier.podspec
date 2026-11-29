@@ -1,6 +1,6 @@
 require 'json'
 
-package = JSON.parse(File.read(File.join(__dir__, 'package.json')))
+package = JSON.parse(File.read(File.join(__dir__, '..', 'package.json')))
 
 Pod::Spec.new do |s|
   s.name           = 'PhotoClassifier'
@@ -10,10 +10,11 @@ Pod::Spec.new do |s|
   s.license        = 'MIT'
   s.author         = 'fitlogr'
   s.platforms      = { :ios => '16.4' }
+  s.swift_version  = '5.9'
   s.source         = { :git => '' }
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
   s.frameworks = 'Vision', 'Photos', 'UIKit'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
-  s.source_files = 'ios/**/*.{h,m,mm,swift}'
+  s.source_files = '**/*.{h,m,mm,swift}'
 end

@@ -1,7 +1,9 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import { getMediaLibraryPermissionsAsync, requestMediaLibraryPermissionsAsync } from "expo-image-picker";
+import { openFitlogrDatabase } from "../services/db";
+import { summarizeHistoryWindow, type HistoryWindowCounts } from "../services/engine/auditQuery";
 import { type HistoryProgress } from "../services/photos";
 import { useStore } from "../services/store";
 import { isExpoGo } from "../services/expoGo";
@@ -20,14 +22,7 @@ const NATIVE_IMPORT = "Importing Apple Health and scanning the whole photo libra
 
 type Busy = "health" | "health-connect" | "apple-photos" | "apple-sync" | null;
 
-interface ImportCounts {
-  photos: number;
-  total: number;
-  meals: number;
-  workouts: number;
-}
-
-const EMPTY_COUNTS: ImportCounts = { photos: 0, total: 0, meals: 0, workouts: 0 };
+const EMPTY_COUNTS: HistoryWindowCounts = { photos: 0, healthRecords: 0, meals: 0 };
 
 export function ImportHistoryCard({ signedIn }: { signedIn: boolean }) {
   const store = useStore();
@@ -38,12 +33,20 @@ export function ImportHistoryCard({ signedIn }: { signedIn: boolean }) {
   const [busy, setBusy] = useState<Busy>(null);
   const [progress, setProgress] = useState<HistoryProgress | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [cancel, setCancel] = useState<AbortController | null>(null);
-  const [counts, setCounts] = useState<ImportCounts>(EMPTY_COUNTS);
+  const [counts, setCounts] = useState<HistoryWindowCounts>(EMPTY_COUNTS);
   const [applePhotos, setApplePhotos] = useState(false);
   /** iOS "Limited Access": connected, but new photos are invisible to the automatic scan. */
   const [applePhotosLimited, setApplePhotosLimited] = useState(false);
   const [applePhotosSynced, setApplePhotosSynced] = useState<string | null>(null);
+
+  const refreshCounts = useCallback(async (windowDays: number) => {
+    try {
+      const db = await openFitlogrDatabase();
+      setCounts(await summarizeHistoryWindow(db, windowDays));
+    } catch {
+      // Keep the current counts if the local database is still opening.
+    }
+  }, []);
 
   const refreshConnections = useCallback(async () => {
     const current = storeRef.current;
@@ -56,8 +59,13 @@ export function ImportHistoryCard({ signedIn }: { signedIn: boolean }) {
   useFocusEffect(
     useCallback(() => {
       void refreshConnections();
-    }, [refreshConnections]),
+      void refreshCounts(days);
+    }, [days, refreshConnections, refreshCounts]),
   );
+
+  useEffect(() => {
+    void refreshCounts(days);
+  }, [days, store.refreshToken, refreshCounts]);
 
   async function stamp(key: string, setter: (value: string) => void) {
     const iso = new Date().toISOString();
@@ -112,6 +120,34 @@ export function ImportHistoryCard({ signedIn }: { signedIn: boolean }) {
     }
   }
 
+  async function importRange(windowDays: 90 | 365) {
+    setDays(windowDays);
+    if (!signedIn || busy) return;
+    const controller = new AbortController();
+    setBusy("apple-photos");
+    setNote(null);
+    try {
+      const notes: string[] = [];
+      const photoResult = await store.scanHistory(windowDays, setProgress, controller.signal);
+      if (photoResult.message) notes.push(photoResult.message);
+      if (!expoGo) {
+        try {
+          const healthResult = await store.importHealthHistory(windowDays);
+          if (healthResult.message) notes.push(healthResult.message);
+        } catch (error) {
+          notes.push(error instanceof Error ? error.message : "Apple Health import failed.");
+        }
+      }
+      setNote(notes.length > 0 ? notes.join(" ") : null);
+    } catch (error) {
+      setNote(error instanceof Error ? error.message : "History import failed.");
+    } finally {
+      setBusy(null);
+      setProgress(null);
+      await refreshCounts(windowDays);
+    }
+  }
+
   const healthConnected = store.health?.connected === true;
   const healthDetail = expoGo ? NATIVE_APP : healthConnected ? connectedLine(store.health?.lastSyncedAt ?? null) : healthProblem(store.health?.message);
 
@@ -151,31 +187,17 @@ export function ImportHistoryCard({ signedIn }: { signedIn: boolean }) {
                 <Pressable
                   key={range.days}
                   style={[styles.preset, days === range.days && styles.presetOn]}
-                  onPress={() => {
-                    setDays(range.days);
-                    if (!signedIn) return;
-                    const controller = new AbortController();
-                    setCancel(controller);
-                    setBusy("apple-photos");
-                    void store.scanHistory(range.days, setProgress, controller.signal).then((result) => {
-                      setCounts({ photos: result.meals, total: result.scanned, meals: result.meals, workouts: 0 });
-                      setBusy(null);
-                      setCancel(null);
-                      setProgress(null);
-                    });
-                  }}
+                  disabled={busy !== null}
+                  onPress={() => void importRange(range.days)}
                   accessibilityRole="button"
                   accessibilityLabel={range.label}
-                  accessibilityState={{ selected: days === range.days }}
+                  accessibilityState={{ selected: days === range.days, disabled: busy !== null }}
                 >
                   <Text style={[styles.presetText, days === range.days && styles.presetTextOn]}>{range.label}</Text>
                 </Pressable>
               ))}
             </View>
             <Text style={ui.meta}>Apple Photos and Apple Health import on their own for this window.</Text>
-            {store.photoScan.message && !(expoGo === false && store.photoScan.message.includes("needs the fitlogr iPhone app")) ? (
-              <Text style={ui.body}>{store.photoScan.message}</Text>
-            ) : null}
             {progress && busy === "apple-photos" ? (
               <Text style={ui.body}>
                 Scanned {progress.scanned}. Meals {progress.meals}. Skipped {progress.skipped}.
@@ -184,7 +206,7 @@ export function ImportHistoryCard({ signedIn }: { signedIn: boolean }) {
             {expoGo ? <Text style={ui.meta}>{NATIVE_IMPORT}</Text> : null}
             {note ? <Text style={ui.body}>{note}</Text> : null}
             <Text style={ui.body}>
-              Photos {counts.photos} · Health records {counts.total} · Meals {counts.meals}
+              Photos {counts.photos} · Health records {counts.healthRecords} · Meals {counts.meals}
             </Text>
           </>
         )}
@@ -261,9 +283,3 @@ const styles = StyleSheet.create({
   rowTitleOff: { color: colors.muted, fontWeight: "600" },
   disabled: { opacity: 0.45 },
 });
-
-function formatWait(seconds: number): string {
-  const minutes = Math.floor(seconds / 60);
-  const rest = seconds % 60;
-  return minutes > 0 ? `${minutes}:${String(rest).padStart(2, "0")}` : `${rest}s`;
-}

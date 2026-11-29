@@ -1,5 +1,6 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 import { localDateISO, startOfLocalDay } from "../dates";
+import { readRuntimeDiagnostics } from "../diagnostics";
 import { isExpoGo } from "../expoGo";
 import { readSetting, writeSetting } from "../db";
 import { libraryAccess, prepareLibraryPhoto, walkLibraryPhotos, type LibraryAccess } from "../photos/library";
@@ -27,19 +28,56 @@ export async function runPhotoPipeline(
     calendarDays?: number;
     budgetMs: number;
     ask: boolean;
+    trigger?: string;
     signal?: AbortSignal;
     onProgress?: (counts: PipelineCounts) => void;
     onMeal?: () => void;
   },
 ): Promise<PhotoPassResult> {
+  const started = Date.now();
+  const trigger = options.trigger ?? "scan";
   const classifier = getClassifier();
+  const expoGo = isExpoGo();
   const empty: PipelineCounts = { checked: 0, lookLikeFood: 0, analysed: 0, waiting: 0, errors: 0, meals: 0 };
+  const requestedDays = options.calendarDays ?? options.days ?? null;
+
+  await debugLog(db, {
+    area: "scan",
+    message: `Photo scan started (${trigger})`,
+    detail: {
+      trigger,
+      requestedDays,
+      calendarWindow: options.calendarDays != null,
+      ask: options.ask,
+      expoGo,
+      classifierId: classifier.id,
+      classifierAvailable: classifier.available,
+    },
+  });
+
   if (!classifier.available) {
-    if (isExpoGo()) {
+    const diag = readRuntimeDiagnostics();
+    if (expoGo) {
+      await debugLog(db, {
+        area: "scan",
+        message: `Photo scan skipped (${trigger}): running in Expo Go.`,
+        detail: diag,
+      });
       return { counts: empty, resumeAtMs: null, logged: [], stoppedForBudget: false, access: null, message: "Automatic photo scanning needs the fitlogr iPhone app." };
     }
-    await debugLog(db, { area: "scan", message: "Classifier module missing on a native build. Scan skipped.", detail: {} });
-    return { counts: empty, resumeAtMs: null, logged: [], stoppedForBudget: false, access: null, message: "" };
+    await debugLog(db, {
+      area: "scan",
+      message: `Photo scan skipped (${trigger}): native PhotoClassifier module is missing from this build.`,
+      detail: diag,
+    });
+    return {
+      counts: empty,
+      resumeAtMs: null,
+      logged: [],
+      stoppedForBudget: false,
+      access: null,
+      message: "On-device photo classifier is missing from this build. Rebuild and install the iPhone app.",
+    };
   }
   let access: LibraryAccess = "full";
   try {
@@ -49,7 +87,7 @@ export async function runPhotoPipeline(
     await debugLog(db, {
       area: "scan",
       message: "Photo permission check threw. Continuing the library walk.",
-      detail: { error: error instanceof Error ? error.message : String(error) },
+      detail: { trigger, error: error instanceof Error ? error.message : String(error) },
     });
   }
   if (access !== "full") {
@@ -57,11 +95,17 @@ export async function runPhotoPipeline(
       access === "limited"
         ? "fitlogr only sees the photos you selected. Allow all photos so new meals are logged automatically."
         : "Photo library access is off. You can still add a meal photo.";
+    await debugLog(db, {
+      area: "scan",
+      message: `Photo scan skipped (${trigger}): photo library access is ${access}.`,
+      detail: { trigger, access, ask: options.ask },
+    });
     return { counts: empty, resumeAtMs: null, logged: [], stoppedForBudget: false, access, message };
   }
 
   const days = options.calendarDays ?? (await historyDays(db, options.days));
-  const since = options.calendarDays ? startOfLocalDay(new Date(), options.calendarDays - 1) : Date.now() - days * 24 * 60 * 60 * 1000;
+  const since = startOfLocalDay(new Date(), Math.max(1, days) - 1);
+  const sinceLocalDate = localDateISO(new Date(since));
   const discovered: PipelinePhoto[] = [];
   try {
     await walkLibraryPhotos({ since, signal: options.signal }, async (photo) => {
@@ -73,7 +117,7 @@ export async function runPhotoPipeline(
     await debugLog(db, {
       area: "scan",
       message: "Library walk stopped early. Photos already found are still processed.",
-      detail: { error: error instanceof Error ? error.message : String(error), found: discovered.length },
+      detail: { trigger, sinceLocalDate, error: error instanceof Error ? error.message : String(error), found: discovered.length },
     });
   }
   const rows = await loadAuditMap(db, discovered.map((photo) => photo.id));
@@ -122,6 +166,20 @@ export async function runPhotoPipeline(
   if (result.resumeAtMs) await writeSetting(db, RESUME_AT_KEY, String(result.resumeAtMs));
   else await writeSetting(db, RESUME_AT_KEY, "");
   options.onProgress?.(result.counts);
+  await debugLog(db, {
+    area: "scan",
+    message: `Photo scan finished (${trigger}, since ${sinceLocalDate}): ${discovered.length} found · ${pipelineMessage(result.counts)} · ${result.counts.meals} meals`,
+    detail: {
+      trigger,
+      days,
+      sinceLocalDate,
+      discovered: discovered.length,
+      counts: result.counts,
+      stoppedForBudget: result.stoppedForBudget,
+      resumeAtMs: result.resumeAtMs,
+      durationMs: Date.now() - started,
+    },
+  });
   return { ...result, access, message: pipelineMessage(result.counts) };
 }
 

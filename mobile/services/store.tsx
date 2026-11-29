@@ -46,8 +46,11 @@ import {
   type LibraryAccess,
 } from "./photos";
 import { decideLabels, getClassifier } from "./engine/classifier";
+import { recordPass } from "./engine/activity";
+import { debugLog } from "./engine/debugLog";
 import { subscribeEngine, runPass } from "./engine/runPass";
 import { runPhotoPipeline } from "./engine/photoPass";
+import { readRuntimeDiagnostics } from "./diagnostics";
 import { queueMeal, queueMealDelete, queuePhotoExclude, queueSettings, queueWeight, syncAccount } from "./sync";
 
 interface Account {
@@ -192,12 +195,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         healthError = healthError ?? (error instanceof Error ? error.message : "Apple Health sync failed");
       }
       if (recentPhotos) {
+        const started = Date.now();
         setPhotoScan({ active: true, message: "Checking the last 7 days, newest first…", access: null });
+        await debugLog(database, {
+          area: "scan",
+          message: "Sync now started (last 7 local days + Apple Health).",
+          detail: readRuntimeDiagnostics(),
+        });
         try {
           const photos = await runPhotoPipeline(database, {
             calendarDays: 7,
             budgetMs: Number.POSITIVE_INFINITY,
             ask: false,
+            trigger: "sync-now",
             onProgress: (counts) =>
               setPhotoScan({
                 active: true,
@@ -210,8 +220,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             message: photos.message || "Last 7 days checked.",
             access: photos.access,
           });
+          await recordPass(database, {
+            reason: "sync-now",
+            durationMs: Date.now() - started,
+            counts: photos.counts,
+            error: null,
+          });
         } catch (error) {
           if (error instanceof SessionExpired) throw error;
+          const detail = error instanceof Error ? error.message : String(error);
+          await debugLog(database, {
+            area: "scan",
+            message: `Sync now photo scan failed: ${detail}`,
+            detail: { error: detail },
+          });
+          await recordPass(database, {
+            reason: "sync-now",
+            durationMs: Date.now() - started,
+            counts: null,
+            error: detail,
+          });
           setPhotoScan({
             active: false,
             message: "The photo check stopped early. Sync now continues from the photos still waiting.",
@@ -461,11 +489,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (!db) return null;
         try {
           const provider = getHealthProvider();
-          if (provider.id === "healthkit" && (await provider.getPermissionState()) !== "authorized") {
-            await provider.requestPermissions();
+          const before = await provider.getPermissionState();
+          await debugLog(db, {
+            area: "health",
+            message: `Apple Health connect tapped (provider=${provider.id}, permission=${before}).`,
+            detail: { providerId: provider.id, permissionBefore: before, diagnostics: readRuntimeDiagnostics() },
+          });
+          let after = before;
+          if (provider.id === "healthkit" && before !== "authorized") {
+            after = await provider.requestPermissions();
+            await debugLog(db, {
+              area: "health",
+              message: `Apple Health permission request finished: ${after}.`,
+              detail: { permissionBefore: before, permissionAfter: after },
+            });
           }
         } catch (error) {
-          setSyncError(error instanceof Error ? error.message : "Apple Health sync failed");
+          const message = error instanceof Error ? error.message : "Apple Health sync failed";
+          await debugLog(db, {
+            area: "health",
+            message: `Apple Health connect failed: ${message}`,
+            detail: { error: message },
+          });
+          setSyncError(message);
           const connection = await readHealthConnection(db);
           setHealth(connection);
           return connection;
@@ -551,6 +597,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
       scanHistory: async (days, onProgress, signal) => {
         if (!db || mode !== "account") {
+          if (db) {
+            await debugLog(db, {
+              area: "scan",
+              message: `History import skipped (${days} days): not signed in.`,
+              detail: { days, mode },
+            });
+          }
           return {
             status: "unavailable",
             capped: false,
@@ -562,35 +615,68 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             message: "Sign in with Google before importing history.",
           };
         }
-        const result = await runPhotoPipeline(db, {
-          days,
-          budgetMs: Number.POSITIVE_INFINITY,
-          ask: true,
-          signal,
-          onProgress: (counts) =>
-            onProgress({
-              scanned: counts.checked,
-              skipped: 0,
-              meals: counts.meals,
-              nonMeals: Math.max(0, counts.analysed - counts.meals),
-              errors: counts.errors,
-            }),
-        });
-        setPhotoScan({ active: false, message: result.message, access: result.access });
-        setRefreshToken((token) => token + 1);
-        return {
-          status: result.access === "denied" || result.access === "undetermined" ? "permission_denied" : signal.aborted ? "cancelled" : "imported",
-          capped: result.stoppedForBudget,
-          scanned: result.counts.checked,
-          skipped: 0,
-          meals: result.counts.meals,
-          nonMeals: Math.max(0, result.counts.analysed - result.counts.meals),
-          errors: result.counts.errors,
-          message: result.message,
-        };
+        const started = Date.now();
+        try {
+          const result = await runPhotoPipeline(db, {
+            days,
+            budgetMs: Number.POSITIVE_INFINITY,
+            ask: true,
+            trigger: `history-${days}d`,
+            signal,
+            onProgress: (counts) =>
+              onProgress({
+                scanned: counts.checked,
+                skipped: 0,
+                meals: counts.meals,
+                nonMeals: Math.max(0, counts.analysed - counts.meals),
+                errors: counts.errors,
+              }),
+          });
+          setPhotoScan({ active: false, message: result.message, access: result.access });
+          await recordPass(db, {
+            reason: `history-${days}d`,
+            durationMs: Date.now() - started,
+            counts: result.counts,
+            error: null,
+          });
+          setRefreshToken((token) => token + 1);
+          return {
+            status: result.access === "denied" || result.access === "undetermined" ? "permission_denied" : signal.aborted ? "cancelled" : "imported",
+            capped: result.stoppedForBudget,
+            scanned: result.counts.checked,
+            skipped: 0,
+            meals: result.counts.meals,
+            nonMeals: Math.max(0, result.counts.analysed - result.counts.meals),
+            errors: result.counts.errors,
+            message: result.message,
+          };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "History scan failed.";
+          await debugLog(db, {
+            area: "scan",
+            message: `History import failed (${days} days): ${message}`,
+            detail: { days, error: message },
+          });
+          await recordPass(db, {
+            reason: `history-${days}d`,
+            durationMs: Date.now() - started,
+            counts: null,
+            error: message,
+          });
+          throw error;
+        }
       },
       importHealthHistory: async (days) => {
-        if (!db || mode !== "account") return { message: "Sign in with Google before importing Apple Health.", total: 0, workouts: 0 };
+        if (!db || mode !== "account") {
+          if (db) {
+            await debugLog(db, {
+              area: "health",
+              message: `Apple Health history import skipped (${days} days): not signed in.`,
+              detail: { days, mode },
+            });
+          }
+          return { message: "Sign in with Google before importing Apple Health.", total: 0, workouts: 0 };
+        }
         const result = await syncHealthHistory(db, days);
         setRefreshToken((token) => token + 1);
         return { message: result.message, total: result.records, workouts: result.workouts };

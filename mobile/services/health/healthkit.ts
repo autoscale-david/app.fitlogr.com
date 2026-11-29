@@ -96,18 +96,39 @@ export interface HealthKitApi {
 
 declare const require: (moduleName: string) => unknown;
 
+let cachedHealthKit: HealthKitApi | null | undefined;
+let cachedHealthKitError: string | null = null;
+
 /**
  * Expo Go never reaches this require. A static string keeps the native module
  * in EAS bundles without evaluating it during Expo Go startup.
  */
 export function loadHealthKitModule(): HealthKitApi | null {
-  if (Platform.OS !== "ios") return null;
-  if (isExpoGo()) return null;
-  try {
-    return require("@kingstinct/react-native-healthkit") as HealthKitApi;
-  } catch {
+  if (Platform.OS !== "ios") {
+    cachedHealthKit = null;
+    cachedHealthKitError = `platform=${Platform.OS}`;
     return null;
   }
+  if (isExpoGo()) {
+    cachedHealthKit = null;
+    cachedHealthKitError = "running in Expo Go";
+    return null;
+  }
+  if (cachedHealthKit !== undefined) return cachedHealthKit;
+  try {
+    cachedHealthKit = require("@kingstinct/react-native-healthkit") as HealthKitApi;
+    cachedHealthKitError = null;
+    return cachedHealthKit;
+  } catch (error) {
+    cachedHealthKit = null;
+    cachedHealthKitError = error instanceof Error ? error.message : String(error);
+    return null;
+  }
+}
+
+export function healthKitLoadStatus(): { loaded: boolean; error: string | null } {
+  const mod = loadHealthKitModule();
+  return { loaded: mod != null, error: cachedHealthKitError };
 }
 
 export class HealthKitProvider implements HealthProvider {
