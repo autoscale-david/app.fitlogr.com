@@ -22,7 +22,7 @@ export default function MyDataScreen() {
         lastSyncedAt={store.lastSyncedAt}
         syncing={store.syncing}
         error={store.syncError}
-        onRetry={() => void store.sync(true)}
+        onRetry={() => void store.sync(true, true)}
       />
       <Pressable style={ui.card} onPress={() => router.push("/settings/photos")}>
         <Text style={ui.cardTitle}>Daily log</Text>

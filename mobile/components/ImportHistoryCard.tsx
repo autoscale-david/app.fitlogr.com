@@ -159,7 +159,6 @@ export function ImportHistoryCard({ signedIn }: { signedIn: boolean }) {
                     setBusy("apple-photos");
                     void store.scanHistory(range.days, setProgress, controller.signal).then((result) => {
                       setCounts({ photos: result.meals, total: result.scanned, meals: result.meals, workouts: 0 });
-                      setNote(result.message);
                       setBusy(null);
                       setCancel(null);
                       setProgress(null);
@@ -174,7 +173,9 @@ export function ImportHistoryCard({ signedIn }: { signedIn: boolean }) {
               ))}
             </View>
             <Text style={ui.meta}>Apple Photos and Apple Health import on their own for this window.</Text>
-            {store.photoScan.message ? <Text style={ui.body}>{store.photoScan.message}</Text> : null}
+            {store.photoScan.message && !(expoGo === false && store.photoScan.message.includes("needs the fitlogr iPhone app")) ? (
+              <Text style={ui.body}>{store.photoScan.message}</Text>
+            ) : null}
             {progress && busy === "apple-photos" ? (
               <Text style={ui.body}>
                 Scanned {progress.scanned}. Meals {progress.meals}. Skipped {progress.skipped}.

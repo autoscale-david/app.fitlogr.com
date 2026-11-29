@@ -1,5 +1,6 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import { localDateISO } from "../dates";
+import { localDateISO, startOfLocalDay } from "../dates";
+import { isExpoGo } from "../expoGo";
 import { readSetting, writeSetting } from "../db";
 import { libraryAccess, prepareLibraryPhoto, walkLibraryPhotos, type LibraryAccess } from "../photos/library";
 import { importPreparedPhoto, type ImportResult } from "../photos/upload";
@@ -22,6 +23,8 @@ export async function runPhotoPipeline(
   db: SQLiteDatabase,
   options: {
     days?: number;
+    /** Use a local-calendar window without changing the saved history range. */
+    calendarDays?: number;
     budgetMs: number;
     ask: boolean;
     signal?: AbortSignal;
@@ -32,13 +35,22 @@ export async function runPhotoPipeline(
   const classifier = getClassifier();
   const empty: PipelineCounts = { checked: 0, lookLikeFood: 0, analysed: 0, waiting: 0, errors: 0, meals: 0 };
   if (!classifier.available) {
-    return { counts: empty, resumeAtMs: null, logged: [], stoppedForBudget: false, access: null, message: "Automatic photo scanning needs the fitlogr iPhone app." };
+    if (isExpoGo()) {
+      return { counts: empty, resumeAtMs: null, logged: [], stoppedForBudget: false, access: null, message: "Automatic photo scanning needs the fitlogr iPhone app." };
+    }
+    await debugLog(db, { area: "scan", message: "Classifier module missing on a native build. Scan skipped.", detail: {} });
+    return { counts: empty, resumeAtMs: null, logged: [], stoppedForBudget: false, access: null, message: "" };
   }
-  let access: LibraryAccess;
+  let access: LibraryAccess = "full";
   try {
     access = await libraryAccess(options.ask);
-  } catch {
-    return { counts: empty, resumeAtMs: null, logged: [], stoppedForBudget: false, access: null, message: "Automatic photo scanning needs the fitlogr iPhone app." };
+  } catch (error) {
+    // A thrown permission check is not "this is Expo Go". The library walk is the real test.
+    await debugLog(db, {
+      area: "scan",
+      message: "Photo permission check threw. Continuing the library walk.",
+      detail: { error: error instanceof Error ? error.message : String(error) },
+    });
   }
   if (access !== "full") {
     const message =
@@ -48,14 +60,22 @@ export async function runPhotoPipeline(
     return { counts: empty, resumeAtMs: null, logged: [], stoppedForBudget: false, access, message };
   }
 
-  const days = await historyDays(db, options.days);
-  const since = Date.now() - days * 24 * 60 * 60 * 1000;
+  const days = options.calendarDays ?? (await historyDays(db, options.days));
+  const since = options.calendarDays ? startOfLocalDay(new Date(), options.calendarDays - 1) : Date.now() - days * 24 * 60 * 60 * 1000;
   const discovered: PipelinePhoto[] = [];
-  await walkLibraryPhotos({ since, signal: options.signal }, async (photo) => {
-    if (!photo.captured) return true;
-    discovered.push({ id: photo.id, capturedAtMs: photo.captured.getTime(), screenshot: photo.screenshot });
-    return true;
-  });
+  try {
+    await walkLibraryPhotos({ since, signal: options.signal }, async (photo) => {
+      if (!photo.captured) return true;
+      discovered.push({ id: photo.id, capturedAtMs: photo.captured.getTime(), screenshot: photo.screenshot });
+      return true;
+    });
+  } catch (error) {
+    await debugLog(db, {
+      area: "scan",
+      message: "Library walk stopped early. Photos already found are still processed.",
+      detail: { error: error instanceof Error ? error.message : String(error), found: discovered.length },
+    });
+  }
   const rows = await loadAuditMap(db, discovered.map((photo) => photo.id));
   const before = new Map([...rows].map(([id, row]) => [id, JSON.stringify(row)]));
   const resumeRaw = await readSetting(db, RESUME_AT_KEY);
@@ -154,7 +174,9 @@ function scanDecision(result: ImportResult, localDate: string): string {
 
 function mapImport(result: ImportResult): AnalyzeOutcome {
   if (result.kind === "rate_limited") return { kind: "rate_limited", retryAfterSeconds: result.retryAfterSeconds, message: result.message };
-  if (result.kind === "offline" || result.kind === "consent") return { kind: "paused", message: result.message };
+  // One photo's failed send must not drop the rest of the day. It stays an error and is retried next pass.
+  if (result.kind === "offline") return { kind: "error", message: result.message };
+  if (result.kind === "consent") return { kind: "paused", message: result.message };
   if (result.kind === "error") return { kind: "error", message: result.message };
   if (result.kind === "duplicate" || result.kind === "skipped") {
     return { kind: result.kind === "duplicate" ? "duplicate" : "excluded", message: result.message, remotePhotoId: result.remotePhotoId, classification: result.classification, estimate: result.estimate, confidence: result.confidence };

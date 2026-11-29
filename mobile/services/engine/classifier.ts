@@ -1,5 +1,6 @@
 import { PHOTO_TRIAGE_POLICY, sendsForAnalysis, triage, type TriageLabel } from "@fitlogr/shared";
 import nativeModule, { type PhotoClassifierNative } from "../../modules/photo-classifier";
+import { prepareLibraryPhoto } from "../photos/library";
 import type { PipelineLabel } from "./pipeline";
 
 export interface PhotoClassifier {
@@ -42,13 +43,20 @@ export function getClassifier(): PhotoClassifier {
     id: "apple-vision",
     available: true,
     async classifyAsset(assetId) {
+      let nativeError = "Classifier failed";
       try {
         const [first] = await native.classifyAssets([assetId], OPTIONS);
-        if (!first) return { error: "Classifier returned nothing" };
-        if (first.error) return { error: first.error };
-        return { labels: first.labels ?? [] };
+        if (first && !first.error) return { labels: first.labels ?? [] };
+        nativeError = first?.error ?? "Classifier returned nothing";
       } catch (error) {
-        return { error: error instanceof Error ? error.message : "Classifier failed" };
+        nativeError = error instanceof Error ? error.message : nativeError;
+      }
+      // PHImageManager often returns nothing for an iCloud photo. A small JPEG from the library still classifies.
+      try {
+        const prepared = await prepareLibraryPhoto(assetId);
+        return await this.classifyFile(prepared.uri);
+      } catch (error) {
+        return { error: error instanceof Error ? `${nativeError}. ${error.message}` : nativeError };
       }
     },
     async classifyFile(uri) {

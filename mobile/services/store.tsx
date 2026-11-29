@@ -99,7 +99,7 @@ interface Store {
   restoreSample: () => Promise<void>;
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
-  sync: (force?: boolean) => Promise<void>;
+  sync: (force?: boolean, recentPhotos?: boolean) => Promise<void>;
   syncHealth: () => Promise<HealthConnection | null>;
   readMeal: (id: string) => Promise<(MealRecord & { pendingCreate: boolean }) | null>;
   saveMeal: (meal: MealRecord, pendingCreate: boolean) => Promise<void>;
@@ -160,7 +160,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setPending(await pendingChanges(database));
   }
 
-  async function runSync(database: SQLiteDatabase, force = false) {
+  async function runSync(database: SQLiteDatabase, force = false, recentPhotos = false) {
     const currentMode = (await readSetting(database, "data_mode")) === "account" ? "account" : "demo";
     if (currentMode !== "account") {
       setHealth(await readHealthConnection(database));
@@ -175,15 +175,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     setSyncing(true);
     try {
-      let rejected = (await syncAccount(database, force)).rejected;
-      await retryPendingPhotos(database);
+      let rejected = 0;
       let healthError: string | null = null;
+      try {
+        rejected = (await syncAccount(database, force)).rejected;
+        await retryPendingPhotos(database);
+      } catch (error) {
+        if (error instanceof SessionExpired) throw error;
+        healthError = error instanceof Error ? error.message : "Sync failed";
+      }
       try {
         await syncAppleHealth(database, { force, upload: true });
         rejected += (await syncAccount(database, true)).rejected;
       } catch (error) {
         if (error instanceof SessionExpired) throw error;
-        healthError = error instanceof Error ? error.message : "Apple Health sync failed";
+        healthError = healthError ?? (error instanceof Error ? error.message : "Apple Health sync failed");
+      }
+      if (recentPhotos) {
+        try {
+          const photos = await runPhotoPipeline(database, {
+            calendarDays: 7,
+            budgetMs: Number.POSITIVE_INFINITY,
+            ask: false,
+          });
+          if (photos.message) setPhotoScan({ active: false, message: photos.message, access: photos.access });
+        } catch (error) {
+          if (error instanceof SessionExpired) throw error;
+          // One failed fetch must not erase the days already classified. The next Sync now resumes.
+        }
       }
       setGoals(await readGoals(database));
       setHealth(await readHealthConnection(database));
@@ -210,8 +229,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  function sync(database: SQLiteDatabase, force = false) {
-    const run = syncChain.then(() => runSync(database, force));
+  function sync(database: SQLiteDatabase, force = false, recentPhotos = false) {
+    const run = syncChain.then(() => runSync(database, force, recentPhotos));
     syncChain = run.then(
       () => undefined,
       () => undefined,
@@ -419,9 +438,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setPending(0);
         setRefreshToken((token) => token + 1);
       },
-      sync: (force = false) => {
+      sync: (force = false, recentPhotos = false) => {
         if (!db) return Promise.resolve();
-        return sync(db, force);
+        return sync(db, force, recentPhotos);
       },
       syncHealth: async () => {
         if (!db) return null;
