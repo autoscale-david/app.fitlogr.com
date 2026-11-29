@@ -14,6 +14,7 @@ import {
 } from "@fitlogr/shared";
 import { LB_PER_KG } from "../theme";
 import { addDays, atLocalTime, calendarDay, localDateISO } from "./dates";
+import { resolveThumb } from "./engine/thumbs";
 
 let openingDatabase: Promise<SQLiteDatabase> | null = null;
 
@@ -230,18 +231,16 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
     "ALTER TABLE local_media_assets ADD COLUMN meal_id TEXT",
     "ALTER TABLE local_media_assets ADD COLUMN thumb_uri TEXT",
     "ALTER TABLE local_media_assets ADD COLUMN last_error TEXT",
+    "ALTER TABLE local_media_assets ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
   ]) {
     await addColumn(db, statement);
   }
+  // Photos handled by an earlier build have no capture date; without one they never show in the photo log.
+  await db.execAsync(
+    "UPDATE local_media_assets SET capture_date = date(captured_at, 'localtime') WHERE capture_date IS NULL AND captured_at IS NOT NULL",
+  );
   await db.execAsync("CREATE INDEX IF NOT EXISTS idx_local_media_capture_date ON local_media_assets(capture_date)");
   await db.execAsync(`
-    CREATE TABLE IF NOT EXISTS debug_log (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      at TEXT NOT NULL,
-      area TEXT NOT NULL,
-      message TEXT NOT NULL,
-      detail_json TEXT
-    );
     CREATE TABLE IF NOT EXISTS pass_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ran_at TEXT NOT NULL,
@@ -249,6 +248,16 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
       duration_ms INTEGER NOT NULL,
       counts_json TEXT,
       error TEXT
+    );
+  `);
+  // Named debug_lines, not debug_log: an earlier build created debug_log with different columns, and
+  // CREATE TABLE IF NOT EXISTS would keep that shape and every insert here would fail.
+  await db.execAsync(`
+    CREATE TABLE IF NOT EXISTS debug_lines (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at TEXT NOT NULL,
+      tag TEXT NOT NULL,
+      message TEXT NOT NULL
     );
   `);
   const seeded = await db.getFirstAsync<{ value: string }>(
@@ -563,7 +572,7 @@ export async function localMealPhoto(
   );
   if (!row) return { thumbUri: null, fileUri: null, libraryId: null };
   return {
-    thumbUri: row.thumb_uri,
+    thumbUri: resolveThumb(row.thumb_uri),
     fileUri: row.uri,
     libraryId: row.local_asset_id.startsWith("ph://") ? row.local_asset_id : null,
   };

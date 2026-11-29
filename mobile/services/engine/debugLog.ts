@@ -1,5 +1,11 @@
 import type { SQLiteDatabase } from "expo-sqlite";
+import { debugLog as writeLine, readDebugLog } from "../debugLog";
 
+/**
+ * The call shape main's code uses: `debugLog(db, { area, message, detail })`.
+ * There is one log, in `services/debugLog.ts`. This forwards to it, so code written against either
+ * shape ends up in the same report.
+ */
 export interface DebugEntry {
   at: string;
   area: string;
@@ -7,28 +13,14 @@ export interface DebugEntry {
   detail: string | null;
 }
 
-export async function debugLog(
-  db: SQLiteDatabase,
-  entry: { area: "photo" | "scan" | "analysis" | "health"; message: string; detail?: unknown },
-): Promise<void> {
-  try {
-    const detail = entry.detail === undefined ? null : JSON.stringify(entry.detail).slice(0, 4000);
-    await db.runAsync(
-      `INSERT INTO debug_log (at, area, message, detail_json) VALUES (?, ?, ?, ?)`,
-      new Date().toISOString(),
-      entry.area,
-      entry.message.slice(0, 500),
-      detail,
-    );
-    await db.runAsync(`DELETE FROM debug_log WHERE id NOT IN (SELECT id FROM debug_log ORDER BY id DESC LIMIT 300)`);
-  } catch {
-    // A log write must not stop a meal from being saved.
-  }
+export async function debugLog(_db: SQLiteDatabase, entry: { area: string; message: string; detail?: unknown }): Promise<void> {
+  // An empty detail object adds nothing to the line.
+  const detail = entry.detail && typeof entry.detail === "object" && Object.keys(entry.detail).length === 0 ? undefined : entry.detail;
+  writeLine(entry.area, entry.message, detail);
 }
 
-export async function listDebug(db: SQLiteDatabase): Promise<DebugEntry[]> {
-  const rows = await db.getAllAsync<{ at: string; area: string; message: string; detail_json: string | null }>(
-    `SELECT at, area, message, detail_json FROM debug_log ORDER BY id DESC LIMIT 300`,
-  );
-  return rows.map((row) => ({ at: row.at, area: row.area, message: row.message, detail: row.detail_json }));
+/** Newest first, as the old screen listed them. */
+export async function listDebug(_db: SQLiteDatabase): Promise<DebugEntry[]> {
+  const lines = await readDebugLog(300);
+  return lines.reverse().map((line) => ({ at: line.at, area: line.tag, message: line.message, detail: null }));
 }

@@ -1,5 +1,5 @@
-import { useCallback, useState } from "react";
-import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { ActivityIndicator, AppState, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getClassifier } from "../services/engine/classifier";
@@ -21,7 +21,6 @@ export default function SetupScreen() {
   const [note, setNote] = useState<string | null>(null);
   const [photos, setPhotos] = useState<LibraryAccess | null>(null);
   const [days, setDays] = useState<90 | 365>(90);
-  const [progress, setProgress] = useState<string | null>(null);
   const classifier = getClassifier();
 
   const refresh = useCallback(async () => {
@@ -38,22 +37,25 @@ export default function SetupScreen() {
     }, [refresh]),
   );
 
-  function next() {
+  // Coming back from iOS Settings does not refocus the screen, so re-check photo access on return.
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") void refresh();
+    });
+    return () => subscription.remove();
+  }, [refresh]);
+
+  /** Moves on from one specific step. A late callback from an earlier step then cannot skip the current one. */
+  function leave(from: number) {
     setNote(null);
-    setStep((current) => Math.min(STEPS.length - 1, current + 1));
+    setStep((current) => (current === from ? Math.min(STEPS.length - 1, from + 1) : current));
   }
 
   async function finish() {
     await store.writeLocal("setup_done", "1");
     await store.writeLocal("photo_history_days", String(days));
-    if (store.mode !== "account") {
-      router.replace("/");
-      return;
-    }
-    setBusy(true);
-    const result = await runPass({ reason: "setup", active: true, historyDays: days });
-    setProgress(result.photos?.message ?? "Automatic logging is on.");
-    setBusy(false);
+    // The first pass over months of photos takes minutes. It runs on while the Log shows its progress.
+    if (store.mode === "account") void runPass({ reason: "setup", active: true, historyDays: days });
     router.replace("/");
   }
 
@@ -73,7 +75,7 @@ export default function SetupScreen() {
               setBusy(true);
               store
                 .signIn()
-                .then(next)
+                .then(() => leave(0))
                 .catch((error: unknown) => {
                   if (error instanceof AuthCancelled) return;
                   setNote(error instanceof Error ? error.message : "Sign-in failed");
@@ -83,7 +85,7 @@ export default function SetupScreen() {
           >
             {busy ? <ActivityIndicator color="#062214" /> : <Text style={ui.primaryText}>Sign in with Google</Text>}
           </Pressable>
-          <Pressable style={ui.secondary} onPress={next}>
+          <Pressable style={ui.secondary} disabled={busy} onPress={() => leave(0)}>
             <Text style={ui.secondaryText}>Look around first</Text>
           </Pressable>
         </>
@@ -103,29 +105,31 @@ export default function SetupScreen() {
             <Text style={ui.body}>Limited access only sees photos you picked. New meals will be missed until you allow all photos.</Text>
           ) : null}
           {!store.photoConsent ? (
-            <Pressable
-              style={ui.primary}
-              onPress={() => {
-                void store.acceptPhotoConsent().then(next);
-              }}
-            >
+            // Two taps on this step: agree first, then iOS asks for photo access.
+            <Pressable style={ui.primary} onPress={() => void store.acceptPhotoConsent()}>
               <Text style={ui.primaryText}>Agree to photo analysis</Text>
+            </Pressable>
+          ) : photos === "full" ? (
+            <Pressable style={ui.primary} onPress={() => leave(1)}>
+              <Text style={ui.primaryText}>Continue</Text>
             </Pressable>
           ) : (
             <Pressable
               style={ui.primary}
               onPress={() => {
-                void libraryAccess(true).then((access) => {
-                  setPhotos(access);
-                  if (access === "full") next();
-                  else if (access === "limited" || access === "denied") void Linking.openSettings();
-                });
+                void libraryAccess(true)
+                  .then((access) => {
+                    setPhotos(access);
+                    if (access === "full") leave(1);
+                    else if (access === "limited" || access === "denied") void Linking.openSettings();
+                  })
+                  .catch(() => setNote("Photo access needs the fitlogr iPhone app."));
               }}
             >
               <Text style={ui.primaryText}>{photos === "limited" || photos === "denied" ? "Open Settings" : "Allow all photos"}</Text>
             </Pressable>
           )}
-          <Pressable style={ui.secondary} onPress={next}>
+          <Pressable style={ui.secondary} onPress={() => leave(1)}>
             <Text style={ui.secondaryText}>Skip for now</Text>
           </Pressable>
         </>
@@ -140,14 +144,14 @@ export default function SetupScreen() {
               setBusy(true);
               store
                 .syncHealth()
-                .then(next)
+                .then(() => leave(2))
                 .catch((error: unknown) => setNote(error instanceof Error ? error.message : "Apple Health could not connect"))
                 .finally(() => setBusy(false));
             }}
           >
-            <Text style={ui.primaryText}>Connect Apple Health</Text>
+            {busy ? <ActivityIndicator color="#062214" /> : <Text style={ui.primaryText}>Connect Apple Health</Text>}
           </Pressable>
-          <Pressable style={ui.secondary} onPress={next}>
+          <Pressable style={ui.secondary} disabled={busy} onPress={() => leave(2)}>
             <Text style={ui.secondaryText}>Skip for now</Text>
           </Pressable>
         </>
@@ -158,12 +162,12 @@ export default function SetupScreen() {
           <Pressable
             style={ui.primary}
             onPress={() => {
-              void ensureNotificationPermission().finally(next);
+              void ensureNotificationPermission().finally(() => leave(3));
             }}
           >
             <Text style={ui.primaryText}>Allow alerts</Text>
           </Pressable>
-          <Pressable style={ui.secondary} onPress={next}>
+          <Pressable style={ui.secondary} onPress={() => leave(3)}>
             <Text style={ui.secondaryText}>Skip for now</Text>
           </Pressable>
         </>
@@ -179,7 +183,7 @@ export default function SetupScreen() {
               <Text style={styles.choiceText}>12 months</Text>
             </Pressable>
           </View>
-          <Pressable style={ui.primary} onPress={next}>
+          <Pressable style={ui.primary} onPress={() => leave(4)}>
             <Text style={ui.primaryText}>Continue</Text>
           </Pressable>
         </>
@@ -187,9 +191,8 @@ export default function SetupScreen() {
       {step === 5 ? (
         <>
           <Text style={ui.body}>That's the setup. fitlogr will log new meals when you open it, and when the phone allows a background refresh.</Text>
-          {progress ? <Text style={ui.body}>{progress}</Text> : null}
-          <Pressable style={ui.primary} disabled={busy} onPress={() => void finish()}>
-            {busy ? <ActivityIndicator color="#062214" /> : <Text style={ui.primaryText}>Start logging</Text>}
+          <Pressable style={ui.primary} onPress={() => void finish()}>
+            <Text style={ui.primaryText}>Start logging</Text>
           </Pressable>
         </>
       ) : null}

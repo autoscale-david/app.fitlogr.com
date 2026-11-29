@@ -24,14 +24,14 @@ export default function MyDataScreen() {
         error={store.syncError}
         onRetry={() => void store.sync(true, true)}
       />
-      {store.photoScan.active || store.photoScan.message ? <Text style={ui.body}>{store.photoScan.message}</Text> : null}
+      {store.photoScan.active || store.photoScan.message ? <Text style={ui.body}>{store.photoScan.message ?? "Checking your photos…"}</Text> : null}
       <Pressable style={ui.card} onPress={() => router.push("/settings/photos")}>
         <Text style={ui.cardTitle}>Daily log</Text>
         <Text style={ui.body}>Photos, meals, and health for each day.</Text>
       </Pressable>
       <Pressable style={ui.card} onPress={() => router.push("/settings/debug")}>
-        <Text style={ui.cardTitle}>Debug log</Text>
-        <Text style={ui.body}>Why a photo was sent, kept, or called offline.</Text>
+        <Text style={ui.cardTitle}>Debug logs</Text>
+        <Text style={ui.body}>Why a photo was sent, kept, or failed. Copy the report to share it.</Text>
       </Pressable>
       <Pressable style={ui.card} onPress={() => router.push("/setup")}>
         <Text style={ui.cardTitle}>Finish setup</Text>

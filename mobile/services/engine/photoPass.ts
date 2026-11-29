@@ -1,14 +1,14 @@
 import type { SQLiteDatabase } from "expo-sqlite";
+import { AppState } from "react-native";
+import { SessionExpired } from "../api";
 import { localDateISO, startOfLocalDay } from "../dates";
-import { readRuntimeDiagnostics } from "../diagnostics";
-import { isExpoGo } from "../expoGo";
+import { debugLog, shortId } from "../debugLog";
 import { readSetting, writeSetting } from "../db";
 import { libraryAccess, prepareLibraryPhoto, walkLibraryPhotos, type LibraryAccess } from "../photos/library";
-import { importPreparedPhoto, type ImportResult } from "../photos/upload";
+import { importPreparedPhoto, rateLimitMessage, type ImportResult } from "../photos/upload";
 import { loadAuditMap, saveAuditRow } from "./audit";
 import { CLASSIFIER_POLICY_VERSION, decideLabels, getClassifier } from "./classifier";
 import { runPipeline, type AnalyzeOutcome, type PipelineCounts, type PipelinePhoto, type PipelineResult } from "./pipeline";
-import { debugLog } from "./debugLog";
 import { copyMealThumb } from "./thumbs";
 
 export const HISTORY_DAYS_KEY = "photo_history_days";
@@ -24,88 +24,45 @@ export async function runPhotoPipeline(
   db: SQLiteDatabase,
   options: {
     days?: number;
-    /** Use a local-calendar window without changing the saved history range. */
-    calendarDays?: number;
     budgetMs: number;
     ask: boolean;
-    trigger?: string;
+    /**
+     * For a pass started with the app open: end it when the app goes to the background. Otherwise iOS
+     * freezes it mid-run and every later background wake would join that stale, unlimited pass.
+     */
+    stopInBackground?: boolean;
+    /** Called when `stopInBackground` ends the pass. */
+    onLeftForeground?: () => void;
     signal?: AbortSignal;
     onProgress?: (counts: PipelineCounts) => void;
     onMeal?: () => void;
   },
 ): Promise<PhotoPassResult> {
-  const started = Date.now();
-  const trigger = options.trigger ?? "scan";
   const classifier = getClassifier();
-  const expoGo = isExpoGo();
   const empty: PipelineCounts = { checked: 0, lookLikeFood: 0, analysed: 0, waiting: 0, errors: 0, meals: 0 };
-  const requestedDays = options.calendarDays ?? options.days ?? null;
-
-  await debugLog(db, {
-    area: "scan",
-    message: `Photo scan started (${trigger})`,
-    detail: {
-      trigger,
-      requestedDays,
-      calendarWindow: options.calendarDays != null,
-      ask: options.ask,
-      expoGo,
-      classifierId: classifier.id,
-      classifierAvailable: classifier.available,
-    },
-  });
-
   if (!classifier.available) {
-    const diag = readRuntimeDiagnostics();
-    if (expoGo) {
-      await debugLog(db, {
-        area: "scan",
-        message: `Photo scan skipped (${trigger}): running in Expo Go.`,
-        detail: diag,
-      });
-      return { counts: empty, resumeAtMs: null, logged: [], stoppedForBudget: false, access: null, message: "Automatic photo scanning needs the fitlogr iPhone app." };
-    }
-    await debugLog(db, {
-      area: "scan",
-      message: `Photo scan skipped (${trigger}): native PhotoClassifier module is missing from this build.`,
-      detail: diag,
-    });
-    return {
-      counts: empty,
-      resumeAtMs: null,
-      logged: [],
-      stoppedForBudget: false,
-      access: null,
-      message: "On-device photo classifier is missing from this build. Rebuild and install the iPhone app.",
-    };
+    debugLog("photos", "classifier native module is missing from this build: automatic scanning is off");
+    return { counts: empty, resumeAtMs: null, logged: [], stoppedForBudget: false, access: null, message: CLASSIFIER_MISSING };
   }
-  let access: LibraryAccess = "full";
+  let access: LibraryAccess;
   try {
     access = await libraryAccess(options.ask);
   } catch (error) {
-    // A thrown permission check is not "this is Expo Go". The library walk is the real test.
-    await debugLog(db, {
-      area: "scan",
-      message: "Photo permission check threw. Continuing the library walk.",
-      detail: { trigger, error: error instanceof Error ? error.message : String(error) },
-    });
+    debugLog("photos", "photo library permission could not be read", error);
+    return { counts: empty, resumeAtMs: null, logged: [], stoppedForBudget: false, access: null, message: "The photo library could not be read on this phone." };
   }
+  debugLog("photos", `library access ${access} (asked: ${options.ask})`);
   if (access !== "full") {
     const message =
       access === "limited"
         ? "fitlogr only sees the photos you selected. Allow all photos so new meals are logged automatically."
         : "Photo library access is off. You can still add a meal photo.";
-    await debugLog(db, {
-      area: "scan",
-      message: `Photo scan skipped (${trigger}): photo library access is ${access}.`,
-      detail: { trigger, access, ask: options.ask },
-    });
     return { counts: empty, resumeAtMs: null, logged: [], stoppedForBudget: false, access, message };
   }
 
-  const days = options.calendarDays ?? (await historyDays(db, options.days));
+  const days = await historyDays(db, options.days);
+  // From local midnight, so "90 days" covers whole days and the first day is not cut at the current hour.
   const since = startOfLocalDay(new Date(), Math.max(1, days) - 1);
-  const sinceLocalDate = localDateISO(new Date(since));
   const discovered: PipelinePhoto[] = [];
   try {
     await walkLibraryPhotos({ since, signal: options.signal }, async (photo) => {
@@ -114,19 +71,25 @@ export async function runPhotoPipeline(
       return true;
     });
   } catch (error) {
-    await debugLog(db, {
-      area: "scan",
-      message: "Library walk stopped early. Photos already found are still processed.",
-      detail: { trigger, sinceLocalDate, error: error instanceof Error ? error.message : String(error), found: discovered.length },
-    });
+    // The walk goes newest first, so what was found before it stopped is the part that matters most.
+    debugLog("photos", `library walk stopped early after ${discovered.length} photos`, error);
+    if (discovered.length === 0) throw error;
   }
   const rows = await loadAuditMap(db, discovered.map((photo) => photo.id));
-  const before = new Map([...rows].map(([id, row]) => [id, JSON.stringify(row)]));
   const resumeRaw = await readSetting(db, RESUME_AT_KEY);
   const resumeAtMs = resumeRaw ? Number(resumeRaw) : null;
   const thumbs = new Map<string, string>();
-  const live: PipelineCounts = { checked: 0, lookLikeFood: 0, analysed: 0, waiting: 0, errors: 0, meals: 0 };
-  const report = () => options.onProgress?.({ ...live });
+  const newest = discovered.reduce((latest, photo) => Math.max(latest, photo.capturedAtMs), 0);
+  debugLog(
+    "photos",
+    `window ${days} days: ${discovered.length} photos in the library, ${rows.size} already in the log, newest ${newest ? new Date(newest).toISOString() : "none"}` +
+      (resumeAtMs && resumeAtMs > Date.now() ? ` · rate limit until ${new Date(resumeAtMs).toISOString()}` : ""),
+  );
+  // A sample of what the classifier said, and every failure up to a cap, so the log stays readable
+  // during an import of thousands of photos.
+  const verdicts = new Map<string, number>();
+  let samples = 0;
+  let failures = 0;
   const result = await runPipeline({
     discovered,
     rows,
@@ -137,51 +100,57 @@ export async function runPhotoPipeline(
     classifierId: classifier.id,
     policyVersion: CLASSIFIER_POLICY_VERSION,
     classify: async (photo) => {
-      live.checked += 1;
-      report();
-      return classifier.classifyAsset(photo.id);
+      const result = await classifier.classifyAsset(photo.id);
+      if ("error" in result) {
+        failures += 1;
+        if (failures <= 15) debugLog("classify", `${shortId(photo.id)} could not be read: ${result.error}`);
+      } else if (samples < 12) {
+        samples += 1;
+        const top = [...result.labels].sort((a, b) => b.confidence - a.confidence).slice(0, 4);
+        debugLog("classify", `${shortId(photo.id)} -> ${decideLabels(result.labels).verdict}: ${top.map((label) => `${label.id} ${Math.round(label.confidence * 100)}%`).join(", ") || "no labels"}`);
+      }
+      return result;
     },
-    decide: decideLabels,
+    decide: (labels) => {
+      const decision = decideLabels(labels);
+      verdicts.set(decision.verdict, (verdicts.get(decision.verdict) ?? 0) + 1);
+      return decision;
+    },
     analyze: async (photo, row) => {
       const outcome = await analyzePhoto(db, photo, row, options.signal, thumbs, options.onMeal);
-      if (outcome.kind === "meal") live.meals += 1;
-      if (outcome.kind === "error") live.errors += 1;
-      live.analysed += outcome.kind === "paused" || outcome.kind === "rate_limited" ? 0 : 1;
-      report();
+      if (outcome.kind !== "meal" && outcome.kind !== "skip") {
+        debugLog("photo", `${shortId(photo.id)} -> ${outcome.kind}${outcome.local ? " (could not load)" : ""}${outcome.message ? `: ${outcome.message}` : ""}`);
+      }
       return outcome;
     },
     toLocalDate: (ms) => localDateISO(new Date(ms)),
+    // Saved row by row: iOS can suspend the app mid-pass, and the next pass must pick up where this one stopped.
+    persist: (row) => saveAuditRow(db, row, thumbs.get(row.id) ?? null),
+    onProgress: options.onProgress,
+    shouldStop: () => {
+      if (options.signal?.aborted) return true;
+      // Only "background". iOS also reports "inactive" for a permission prompt, Control Center and
+      // the app switcher, and none of those should end an import.
+      if (options.stopInBackground && AppState.currentState === "background") {
+        options.onLeftForeground?.();
+        return true;
+      }
+      return false;
+    },
+    isFatal: (error) => error instanceof SessionExpired,
   });
-  for (const [id, row] of rows) {
-    if (before.get(id) === JSON.stringify(row) && !thumbs.has(id)) continue;
-    await saveAuditRow(db, row, thumbs.get(id) ?? null);
-    if (row.aiState === "not_sent") {
-      await debugLog(db, {
-        area: "scan",
-        message: `Kept on the phone (${row.verdict ?? "unchecked"}) for ${row.captureDate}. Not sent, so no meal.`,
-        detail: { assetId: id },
-      });
-    }
-  }
   if (result.resumeAtMs) await writeSetting(db, RESUME_AT_KEY, String(result.resumeAtMs));
   else await writeSetting(db, RESUME_AT_KEY, "");
   options.onProgress?.(result.counts);
-  await debugLog(db, {
-    area: "scan",
-    message: `Photo scan finished (${trigger}, since ${sinceLocalDate}): ${discovered.length} found · ${pipelineMessage(result.counts)} · ${result.counts.meals} meals`,
-    detail: {
-      trigger,
-      days,
-      sinceLocalDate,
-      discovered: discovered.length,
-      counts: result.counts,
-      stoppedForBudget: result.stoppedForBudget,
-      resumeAtMs: result.resumeAtMs,
-      durationMs: Date.now() - started,
-    },
-  });
-  return { ...result, access, message: pipelineMessage(result.counts) };
+  if (verdicts.size > 0 || failures > 0) {
+    debugLog("classify", `this pass: ${[...verdicts].map(([verdict, count]) => `${verdict} ${count}`).join(", ") || "none decided"}${failures ? ` · ${failures} could not be read` : ""}`);
+  }
+  const waitSeconds = result.resumeAtMs ? Math.ceil((result.resumeAtMs - Date.now()) / 1000) : 0;
+  const message = waitSeconds > 0 && result.counts.waiting > 0 ? `${pipelineMessage(result.counts)}. ${rateLimitMessage(waitSeconds)}` : pipelineMessage(result.counts);
+  return { ...result, access, message };
 }
+
+const CLASSIFIER_MISSING = "This build is missing the on-device photo check, so automatic scanning is off. Install a newer build.";
 
 export function pipelineMessage(counts: PipelineCounts): string {
   return `${group(counts.checked)} photos checked · ${group(counts.lookLikeFood)} look like food · ${group(counts.analysed)} analysed · ${group(counts.waiting)} waiting`;
@@ -214,7 +183,13 @@ async function analyzePhoto(
   onMeal?: () => void,
 ): Promise<AnalyzeOutcome> {
   if (signal?.aborted) return { kind: "paused" };
-  const prepared = await prepareLibraryPhoto(photo.id);
+  let prepared;
+  try {
+    prepared = await prepareLibraryPhoto(photo.id);
+  } catch (error) {
+    // Nothing was sent: the photo may still be in iCloud, or the phone is locked. Tried again later.
+    return { kind: "error", local: true, message: error instanceof Error ? error.message : "The photo could not be loaded" };
+  }
   const result = await importPreparedPhoto(db, prepared, {
     capturedAt: new Date(photo.capturedAtMs).toISOString(),
     localDate: row.captureDate || localDateISO(new Date(photo.capturedAtMs)),
@@ -228,45 +203,102 @@ async function analyzePhoto(
     if (thumb) thumbs.set(photo.id, thumb);
     onMeal?.();
   }
-  await debugLog(db, {
-    area: "scan",
-    message: scanDecision(result, row.captureDate),
-    detail: { assetId: photo.id, kind: result.kind, localDate: row.captureDate, mealId: result.mealId ?? null },
-  });
-  return mapImport(result);
+  return outcomeFromImport(result);
 }
 
-function scanDecision(result: ImportResult, localDate: string): string {
-  if (result.kind === "meal") return `Scan logged a meal on ${localDate}`;
-  if (result.kind === "offline") return `Scan left the photo pending. ${result.message}`;
-  if (result.kind === "not_meal") return `Scan did not add a meal on ${localDate}. ${result.message}`;
-  return `Scan result ${result.kind} on ${localDate}. ${result.message}`;
-}
-
-function mapImport(result: ImportResult): AnalyzeOutcome {
+/** How one upload result is recorded in the photo log. Shared by the pipeline and by photos added by hand. */
+export function outcomeFromImport(result: ImportResult): AnalyzeOutcome {
   if (result.kind === "rate_limited") return { kind: "rate_limited", retryAfterSeconds: result.retryAfterSeconds, message: result.message };
-  // One photo's failed send must not drop the rest of the day. It stays an error and is retried next pass.
-  if (result.kind === "offline") return { kind: "error", message: result.message };
-  if (result.kind === "consent") return { kind: "paused", message: result.message };
-  if (result.kind === "error") return { kind: "error", message: result.message };
-  if (result.kind === "duplicate" || result.kind === "skipped") {
-    return { kind: result.kind === "duplicate" ? "duplicate" : "excluded", message: result.message, remotePhotoId: result.remotePhotoId, classification: result.classification, estimate: result.estimate, confidence: result.confidence };
+  if (result.kind === "offline" || result.kind === "consent") return { kind: "paused", message: result.message };
+  if (result.kind === "error") return { kind: "error", message: result.message, permanent: result.permanent };
+  if (result.kind === "skipped") {
+    // Another pass is sending this photo, or already recorded it: leave the row as it is.
+    if (result.skipReason === "in_flight" || result.skipReason === "already_checked") return { kind: "skip" };
+    return { kind: result.skipReason === "server_non_meal" ? "ignore" : "excluded", message: result.message, remotePhotoId: result.remotePhotoId };
   }
+  if (result.kind === "duplicate") {
+    return {
+      kind: "duplicate",
+      message: result.message,
+      remotePhotoId: result.remotePhotoId,
+      mealId: result.mealId,
+      classification: result.classification,
+      estimate: result.estimate,
+      confidence: result.confidence,
+    };
+  }
+  // A photo the person insisted on is logged as a meal whatever the model called it, so check that first.
+  if (result.kind === "meal") return mealOutcome(result);
   if (result.classification === "workout") {
     return { kind: "workout", remotePhotoId: result.remotePhotoId, classification: "workout", confidence: result.confidence, estimate: result.estimate, message: result.message };
   }
   if (result.kind === "not_meal") {
+    // The model can call a photo a meal and still not log it (low confidence, no items). Keep its word for it.
     return { kind: "ignore", remotePhotoId: result.remotePhotoId, classification: result.classification ?? "ignore", confidence: result.confidence, estimate: result.estimate, message: result.message };
   }
+  return mealOutcome(result);
+}
+
+function mealOutcome(result: ImportResult): AnalyzeOutcome {
   return {
     kind: "meal",
     name: result.name,
     kcal: result.kcal,
     mealId: result.mealId,
     remotePhotoId: result.remotePhotoId,
-    classification: "meal",
+    classification: result.classification ?? "meal",
     confidence: result.confidence,
     estimate: result.estimate,
     message: result.message,
   };
+}
+
+/**
+ * Writes the photo-log row for a photo analysed outside a pass: one the person picked or took in the
+ * app, or "Analyse anyway" from the log. Keeps whatever the row already says about the on-device check.
+ */
+export async function recordImport(
+  db: SQLiteDatabase,
+  input: {
+    assetId: string;
+    capturedAtMs: number;
+    source: "library" | "camera" | "picker";
+    verdict?: string | null;
+    labels?: { id: string; confidence: number }[];
+    preparedUri?: string;
+    result: ImportResult;
+  },
+): Promise<void> {
+  const outcome = outcomeFromImport(input.result);
+  if (outcome.kind === "skip" || outcome.kind === "paused" || outcome.kind === "rate_limited") return;
+  const existing = (await loadAuditMap(db, [input.assetId])).get(input.assetId);
+  const classifier = getClassifier();
+  const now = new Date().toISOString();
+  let thumb: string | null = null;
+  if (outcome.kind === "meal" && outcome.mealId && input.preparedUri) thumb = await copyMealThumb(input.preparedUri, outcome.mealId);
+  await saveAuditRow(
+    db,
+    {
+      id: input.assetId,
+      capturedAtMs: input.capturedAtMs,
+      captureDate: localDateISO(new Date(input.capturedAtMs)),
+      source: existing?.source ?? input.source,
+      verdict: input.verdict ?? existing?.verdict ?? null,
+      labels: input.labels ?? existing?.labels ?? [],
+      classifierId: existing?.classifierId ?? classifier.id,
+      policyVersion: existing?.policyVersion ?? CLASSIFIER_POLICY_VERSION,
+      classifiedAt: existing?.classifiedAt ?? (input.labels ? now : null),
+      aiState: outcome.kind === "error" ? (outcome.permanent ? "failed" : "error") : outcome.kind,
+      classification: outcome.classification ?? existing?.classification ?? null,
+      confidence: outcome.confidence ?? existing?.confidence ?? null,
+      estimate: outcome.estimate ?? existing?.estimate ?? null,
+      remotePhotoId: outcome.remotePhotoId ?? existing?.remotePhotoId ?? null,
+      mealId: outcome.mealId ?? existing?.mealId ?? null,
+      error: outcome.kind === "error" ? outcome.message ?? "The photo could not be analyzed" : null,
+      // A failed try counts, so the automatic retries wait longer each time.
+      attempts: (existing?.attempts ?? 0) + (outcome.kind === "error" && !outcome.local ? 1 : 0),
+      analysedAt: now,
+    },
+    thumb,
+  );
 }

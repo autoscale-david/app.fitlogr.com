@@ -191,6 +191,7 @@ export async function listAuditEntries(db: SQLiteDatabase, date: string, filter:
     estimate: parseEstimate(row.ai_estimate_json),
     remotePhotoId: row.remote_photo_id,
     mealId: row.meal_id,
+    // As stored. The screen resolves it to where the file is now; this module stays free of native imports.
     thumbUri: row.thumb_uri,
     error: row.last_error,
     classifiedAt: row.classified_at,

@@ -1,28 +1,34 @@
 import { useCallback, useState } from "react";
-import { Pressable, Share, Text, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, Share, StyleSheet, Text, View } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { DetailScreen, ui } from "../../components/settingsUi";
-import { collectRuntimeDiagnostics, type FullRuntimeDiagnostics } from "../../services/diagnostics";
-import { listPasses, type PassLogEntry } from "../../services/engine/activity";
-import { listDebug, type DebugEntry } from "../../services/engine/debugLog";
-import { openFitlogrDatabase } from "../../services/db";
+import { clearDebugLog, debugLog } from "../../services/debugLog";
+import { buildDebugReport, buildLabel } from "../../services/debugReport";
+import { runPass } from "../../services/engine/runPass";
+import { colors } from "../../theme";
 
-export default function DebugLogScreen() {
-  const [entries, setEntries] = useState<DebugEntry[]>([]);
-  const [passes, setPasses] = useState<PassLogEntry[]>([]);
-  const [diag, setDiag] = useState<FullRuntimeDiagnostics | null>(null);
-  const [area, setArea] = useState<string>("all");
+/**
+ * Everything needed to diagnose the app from a distance, as text that can be copied out.
+ * "Copy or share" opens the iOS share sheet, which has Copy at the top.
+ */
+const ON_SCREEN_LINES = 80;
+const SHARED_LINES = 600;
+const LINES_PER_BLOCK = 40;
+
+export default function DebugLogsScreen() {
+  const [report, setReport] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"load" | "pass" | null>("load");
 
   const load = useCallback(async () => {
-    const db = await openFitlogrDatabase();
-    const [nextEntries, nextPasses, nextDiag] = await Promise.all([
-      listDebug(db),
-      listPasses(db),
-      collectRuntimeDiagnostics(),
-    ]);
-    setEntries(nextEntries);
-    setPasses(nextPasses);
-    setDiag(nextDiag);
+    setBusy((current) => current ?? "load");
+    try {
+      // A short log on screen: one very tall block of text can fail to draw. Sharing sends the full one.
+      setReport(await buildDebugReport(ON_SCREEN_LINES));
+    } catch (error) {
+      setReport(`The report could not be built: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setBusy(null);
+    }
   }, []);
 
   useFocusEffect(
@@ -31,87 +37,84 @@ export default function DebugLogScreen() {
     }, [load]),
   );
 
-  const shown = area === "all" ? entries : entries.filter((entry) => entry.area === area);
-
-  function shareReport() {
-    const lines = [
-      "fitlogr diagnostics",
-      JSON.stringify(diag, null, 2),
-      "",
-      "Recent passes:",
-      ...passes.slice(0, 15).map((p) => `${formatLocalStamp(p.ranAt)} ${p.reason} ${Math.round(p.durationMs / 1000)}s ${p.error ?? ""}`),
-      "",
-      "Recent debug entries:",
-      ...entries.slice(0, 40).map((e) => `${formatLocalStamp(e.at)} [${e.area}] ${e.message}${e.detail ? ` ${e.detail}` : ""}`),
-    ];
-    void Share.share({ message: lines.join("\n") });
-  }
-
   return (
-    <DetailScreen title="Debug log">
-      {diag ? (
-        <View style={ui.card}>
-          <Text style={ui.cardTitle}>Runtime & native modules</Text>
-          <Text style={ui.body}>
-            App {diag.appVersion ?? "?"} (build {diag.buildNumber ?? "?"}) · runtime {diag.runtimeVersion ?? "?"}
-          </Text>
-          <Text style={ui.meta}>
-            Update: {diag.isEmbeddedLaunch ? "embedded" : diag.updateId ? `OTA ${diag.updateId.slice(0, 8)}` : "unknown"}
-            {diag.updateChannel ? ` · channel ${diag.updateChannel}` : ""}
-          </Text>
-          <Text style={ui.meta}>
-            Env: {diag.executionEnvironment ?? "null"} · ownership {diag.appOwnership ?? "null"} · ExpoGo {diag.isExpoGo ? "yes" : "no"} (native {diag.runningInExpoGo ? "yes" : "no"}, expoGoConfig {diag.expoGoConfigPresent ? "present" : "null"})
-          </Text>
-          <Text style={ui.meta}>
-            PhotoClassifier: {diag.photoClassifierLoaded ? `loaded (${diag.photoClassifierId})` : "missing"} · Photos access: {diag.photosPermission}
-          </Text>
-          <Text style={ui.meta}>
-            HealthKit: {diag.healthKitLoaded ? "loaded" : `missing${diag.healthKitError ? ` (${diag.healthKitError})` : ""}`} · provider {diag.healthProviderId} · permission {diag.healthPermission}
-          </Text>
-          <Pressable style={ui.secondary} onPress={shareReport} accessibilityRole="button">
-            <Text style={ui.secondaryText}>Share diagnostics</Text>
-          </Pressable>
-        </View>
-      ) : null}
-
-      <Text style={ui.body}>Photo picks, scans, Apple Health syncs, and why a pass did or did not run. Newest first.</Text>
-      <Text style={ui.meta}>
-        {["all", "photo", "scan", "analysis", "health"].map((name) => (
-          <Text key={name} onPress={() => setArea(name)} style={{ fontWeight: area === name ? "800" : "400" }}>
-            {name}{"  "}
-          </Text>
-        ))}
+    <DetailScreen title="Debug logs">
+      <Text style={ui.body}>
+        What this build is, what the phone allows, where each photo stands, and the recent activity log. It has no password, token,
+        email or photo in it. It does include meal names and calories. Build {buildLabel()}.
       </Text>
-      {shown.length === 0 ? <Text style={ui.body}>No debug entries yet.</Text> : null}
-      {shown.map((entry, index) => (
-        <Pressable key={`${entry.at}-${index}`} style={ui.card}>
-          <Text style={ui.cardTitle}>
-            {formatLocalStamp(entry.at)} · {entry.area}
-          </Text>
-          <Text style={ui.body}>{entry.message}</Text>
-          {entry.detail ? <Text style={ui.meta}>{entry.detail}</Text> : null}
+      <Pressable
+        style={ui.primary}
+        disabled={!report}
+        onPress={() => {
+          void buildDebugReport(SHARED_LINES)
+            .catch(() => report ?? "The report could not be built.")
+            .then((full) => Share.share({ message: full }))
+            .catch(() => undefined);
+        }}
+        accessibilityRole="button"
+      >
+        <Text style={ui.primaryText}>Copy or share the report</Text>
+      </Pressable>
+      <View style={styles.row}>
+        <Pressable style={[ui.secondary, styles.action]} disabled={busy !== null} onPress={() => void load()} accessibilityRole="button">
+          <Text style={ui.secondaryText}>Refresh</Text>
         </Pressable>
-      ))}
-      <Text style={[ui.cardTitle, { marginTop: 16 }]}>Passes</Text>
-      {passes.length === 0 ? <Text style={ui.meta}>No passes recorded yet.</Text> : null}
-      {passes.map((pass) => (
-        <Text key={pass.ranAt} style={ui.meta}>
-          {formatLocalStamp(pass.ranAt)} {pass.reason} · {Math.round(pass.durationMs / 1000)}s
-          {pass.counts ? ` · ${pass.counts.checked} checked · ${pass.counts.meals} meals · ${pass.counts.waiting} waiting` : ""}
-          {pass.error ? ` · ${pass.error}` : ""}
-        </Text>
-      ))}
+        <Pressable
+          style={[ui.secondary, styles.action]}
+          disabled={busy !== null}
+          onPress={() => {
+            setBusy("pass");
+            debugLog("debug", "Check now tapped");
+            void runPass({ reason: "manual", active: true })
+              .catch(() => undefined)
+              .then(load);
+          }}
+          accessibilityRole="button"
+        >
+          <Text style={ui.secondaryText}>{busy === "pass" ? "Checking…" : "Check photos now"}</Text>
+        </Pressable>
+        <Pressable
+          style={[ui.secondary, styles.action]}
+          disabled={busy !== null}
+          onPress={() => {
+            void clearDebugLog().then(load);
+          }}
+          accessibilityRole="button"
+        >
+          <Text style={ui.secondaryText}>Clear log</Text>
+        </Pressable>
+      </View>
+      {busy ? <ActivityIndicator color={colors.green} style={styles.spinner} /> : null}
+      {report ? <Text style={ui.meta}>Showing the last {ON_SCREEN_LINES} log lines. The shared report has the last {SHARED_LINES}.</Text> : null}
+      {report
+        ? blocks(report).map((block, index) => (
+            <Text key={index} style={styles.report} selectable>
+              {block}
+            </Text>
+          ))
+        : null}
     </DetailScreen>
   );
 }
 
-function formatLocalStamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso.slice(11, 19);
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-  const seconds = String(date.getSeconds()).padStart(2, "0");
-  return `${month}-${day} ${hours}:${minutes}:${seconds}`;
+/** Several short blocks instead of one very tall one. */
+function blocks(text: string): string[] {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  for (let start = 0; start < lines.length; start += LINES_PER_BLOCK) out.push(lines.slice(start, start + LINES_PER_BLOCK).join("\n"));
+  return out;
 }
+
+const styles = StyleSheet.create({
+  row: { flexDirection: "row", gap: 8 },
+  action: { flex: 1 },
+  spinner: { marginTop: 12 },
+  report: {
+    color: colors.muted,
+    fontSize: 11,
+    lineHeight: 15,
+    marginTop: 2,
+    fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
+  },
+});

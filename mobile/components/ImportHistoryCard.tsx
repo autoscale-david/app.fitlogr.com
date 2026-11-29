@@ -51,6 +51,8 @@ export function ImportHistoryCard({ signedIn }: { signedIn: boolean }) {
   const refreshConnections = useCallback(async () => {
     const current = storeRef.current;
     setApplePhotosSynced(await current.readLocal(APPLE_PHOTOS_SYNCED));
+    // The range chosen in setup, or here earlier. Without this the card always showed 3 months.
+    setDays(Number(await current.readLocal("photo_history_days")) > 90 ? 365 : 90);
     const library = await photoLibraryAccess();
     setApplePhotos(library !== "none");
     setApplePhotosLimited(library === "limited");

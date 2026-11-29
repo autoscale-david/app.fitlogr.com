@@ -1,15 +1,16 @@
+import { File } from "expo-file-system";
 import type { SQLiteDatabase } from "expo-sqlite";
 import {
   AI_PHOTO_CONSENT_VERSION,
+  encodePhotoUpload,
   explicitPickReopens,
   type AnalyzePhotoResponse,
   type CheckHashesResponse,
   type PhotoSource,
 } from "@fitlogr/shared";
 import { ApiError, OfflineError, SessionExpired, api } from "../api";
-import { debugLog } from "../engine/debugLog";
-import { errorText } from "./multipart";
 import { deviceTimeZone, localDateISO } from "../dates";
+import { debugLog, describeError, shortId } from "../debugLog";
 import { readSetting, writeServerMeal, writeSetting, type MealItemRecord } from "../db";
 import type { PreparedMealImage } from "./prepare";
 
@@ -20,6 +21,10 @@ export interface ImportResult {
   message: string;
   /** Set when photo analysis is rate limited: wait this long before sending another photo. */
   retryAfterSeconds?: number;
+  /** For `error`: the server rejected this photo itself, so sending it again cannot work. */
+  permanent?: boolean;
+  /** Why a photo was skipped without analysis. `in_flight` means another pass is sending it right now. */
+  skipReason?: "in_flight" | "already_checked" | "server_excluded" | "server_non_meal";
   remotePhotoId?: string | null;
   mealId?: string | null;
   name?: string;
@@ -31,6 +36,9 @@ export interface ImportResult {
 
 /** Photos being sent right now, so two scans running at once never upload the same photo twice. */
 const inFlight = new Set<string>();
+
+/** The server accepts at most this many on-device labels with a photo. */
+const MAX_LABELS_SENT = 12;
 
 /** True when this local photo was already handled (or is being sent) and should not be prepared again. */
 export async function alreadyChecked(db: SQLiteDatabase, assetId: string): Promise<boolean> {
@@ -61,17 +69,15 @@ export async function importPreparedPhoto(
   }
   const assetId = input.assetId ?? image.sha256;
   // A deliberate pick overrides an earlier "not a meal" mark for this file.
+  if (inFlight.has(assetId)) {
+    return { kind: "skipped", message: "That photo is being checked right now.", skipReason: "in_flight" };
+  }
   if (!input.forceMeal && (await alreadyChecked(db, assetId))) {
-    return { kind: "skipped", message: "That photo was already checked." };
+    return { kind: "skipped", message: "That photo was already checked.", skipReason: "already_checked" };
   }
 
   inFlight.add(assetId);
   try {
-    await debugLog(db, {
-      area: "photo",
-      message: `Sending ${input.source} photo for ${input.localDate}${input.forceMeal ? " (chosen in the app)" : ""}`,
-      detail: { assetId, capturedAt: input.capturedAt, bytes: image.bytes.byteLength },
-    });
     const hashes = await api.send<CheckHashesResponse>("POST", "/photos/check-hashes", {
       items: [
         {
@@ -85,11 +91,16 @@ export async function importPreparedPhoto(
     if (match && match.status !== "new" && !explicitPickReopens(match.status, input.forceMeal === true)) {
       await remember(db, assetId, image, input.capturedAt, match.status, match.photo_id);
       if (match.status === "excluded" || match.status === "non_meal") {
-        return { kind: "skipped", message: "That photo was already skipped." };
+        return {
+          kind: "skipped",
+          message: "That photo was already skipped.",
+          skipReason: match.status === "excluded" ? "server_excluded" : "server_non_meal",
+          remotePhotoId: match.photo_id,
+        };
       }
       // The meal may exist only on the server. Ask analyze to return it so it can be written here.
       if (!input.forceMeal) {
-        return { kind: "duplicate", message: "That meal photo is already logged." };
+        return { kind: "duplicate", message: "That meal photo is already logged.", remotePhotoId: match.photo_id, mealId: match.meal_id };
       }
     }
 
@@ -104,11 +115,11 @@ export async function importPreparedPhoto(
       // This app keeps the photo on the phone. Older builds omit the flag and still use the album.
       upload_to_google_photos: false,
       ...(input.onDeviceVerdict ? { on_device_verdict: input.onDeviceVerdict } : {}),
-      ...(input.onDeviceLabels ? { on_device_labels: input.onDeviceLabels } : {}),
+      ...(input.onDeviceLabels ? { on_device_labels: topLabels(input.onDeviceLabels) } : {}),
     };
-    // Bytes, not a `{ uri }` form part. Expo's fetch rejects that part before the request leaves the phone
-    // and the failure used to be reported as "offline" even on a working connection.
-    const analyzed = await api.uploadJpeg<AnalyzePhotoResponse>("/photos/analyze", metadata, image.bytes);
+    const bytes = await new File(image.uri).bytes();
+    const analyzed = await api.upload<AnalyzePhotoResponse>("/photos/analyze", encodePhotoUpload(metadata, bytes));
+    debugLog("photo", `${shortId(assetId)} analysed: ${analyzed.outcome}, ${analyzed.classification ?? "?"}, ${analyzed.estimate?.kcal ?? "?"} kcal`);
     if (analyzed.meal) {
       await writeServerMeal(db, {
         id: analyzed.meal.id,
@@ -128,7 +139,11 @@ export async function importPreparedPhoto(
         items: analyzed.meal.items.filter((item) => !item.deleted_at).map(toLocalItem),
       });
     }
-    await remember(db, assetId, image, input.capturedAt, analyzed.classification ?? analyzed.outcome, analyzed.photo.id);
+    // The stored state is what fitlogr did, not only what the model said: a "meal" the server was too
+    // unsure to log must not read as a logged meal.
+    const state =
+      analyzed.outcome === "meal" ? "meal" : analyzed.outcome === "duplicate" ? "duplicate" : analyzed.classification === "workout" ? "workout" : "ignore";
+    await remember(db, assetId, image, input.capturedAt, state, analyzed.photo.id);
     const shared = {
       remotePhotoId: analyzed.photo.id,
       mealId: analyzed.meal?.id ?? null,
@@ -138,13 +153,6 @@ export async function importPreparedPhoto(
       confidence: analyzed.estimate?.confidence ?? null,
       estimate: analyzed.estimate ?? null,
     };
-    await debugLog(db, {
-      area: "analysis",
-      message: analyzed.meal
-        ? `Meal on ${analyzed.meal.local_date}: ${analyzed.meal.name}`
-        : `No meal. outcome ${analyzed.outcome}, classification ${analyzed.classification ?? "none"}`,
-      detail: { assetId, outcome: analyzed.outcome, classification: analyzed.classification, mealId: analyzed.meal?.id ?? null },
-    });
     if (analyzed.outcome === "not_meal") {
       const workout = analyzed.classification === "workout";
       return { kind: "not_meal", message: workout ? "Workout photo recorded." : "That doesn't look like a meal, so it wasn't added.", ...shared };
@@ -154,14 +162,10 @@ export async function importPreparedPhoto(
   } catch (error) {
     if (error instanceof OfflineError) {
       await remember(db, assetId, image, input.capturedAt, "pending", null);
-      await debugLog(db, {
-        area: "photo",
-        message: "Called offline after a retry. The photo stays pending.",
-        detail: { assetId, reason: error.reason },
-      });
-      return { kind: "offline", message: "You're offline. fitlogr will send this photo when you reconnect." };
+      return { kind: "offline", message: "fitlogr could not reach its server. It will send this photo when the connection is back." };
     }
     if (error instanceof SessionExpired) throw error;
+    debugLog("photo", `${shortId(assetId)} failed: ${describeError(error)}`);
     if (error instanceof ApiError && error.status === 429) {
       // Not remembered: the photo is sent again once the limit resets.
       const wait = error.retryAfterSeconds ?? 60;
@@ -172,16 +176,21 @@ export async function importPreparedPhoto(
       return { kind: "consent", message: "Agree to photo analysis before sending a meal photo." };
     }
     await remember(db, assetId, image, input.capturedAt, "error", null);
-    const message = error instanceof ApiError ? error.message : `The photo could not be sent. ${errorText(error)}`;
-    await debugLog(db, {
-      area: "analysis",
-      message: "Photo did not become a meal",
-      detail: { assetId, message, name: error instanceof Error ? error.name : "unknown" },
-    });
-    return { kind: "error", message };
+    const message = error instanceof ApiError ? error.message : "The photo could not be analyzed.";
+    // 400, 413, 415 and 422 are about this photo. Everything else (5xx, a bad reply) may pass.
+    const permanent = error instanceof ApiError && [400, 413, 415, 422].includes(error.status);
+    return { kind: "error", message, permanent };
   } finally {
     inFlight.delete(assetId);
   }
+}
+
+/** The strongest labels, clipped to what the server's schema accepts. */
+function topLabels(labels: { id: string; confidence: number }[]): { id: string; confidence: number }[] {
+  return [...labels]
+    .sort((a, b) => b.confidence - a.confidence)
+    .slice(0, MAX_LABELS_SENT)
+    .map((label) => ({ id: label.id.slice(0, 160), confidence: Math.min(1, Math.max(0, label.confidence)) }));
 }
 
 /** "fitlogr can analyze more photos in about 4 minutes." / "...in about 3 hours." */
