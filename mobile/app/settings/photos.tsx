@@ -2,7 +2,6 @@ import { useCallback, useState } from "react";
 import { Pressable, Text } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import { DetailScreen, ui } from "../../components/settingsUi";
-import { listPasses, type PassLogEntry } from "../../services/engine/activity";
 import { listAuditDays, type AuditDay } from "../../services/engine/auditQuery";
 import { getClassifier, CLASSIFIER_POLICY_VERSION } from "../../services/engine/classifier";
 import { openFitlogrDatabase } from "../../services/db";
@@ -10,13 +9,11 @@ import { Share } from "react-native";
 
 export default function PhotoLogScreen() {
   const [days, setDays] = useState<AuditDay[]>([]);
-  const [passes, setPasses] = useState<PassLogEntry[]>([]);
   const classifier = getClassifier();
 
   const load = useCallback(async () => {
     const db = await openFitlogrDatabase();
     setDays(await listAuditDays(db));
-    setPasses(await listPasses(db));
   }, []);
 
   useFocusEffect(
@@ -31,14 +28,12 @@ export default function PhotoLogScreen() {
   );
 
   return (
-    <DetailScreen title="Photo log">
-      {days.length === 0 ? <Text style={ui.body}>No photos have been checked yet.</Text> : null}
+    <DetailScreen title="Daily log">
+      {days.length === 0 ? <Text style={ui.body}>Nothing checked yet.</Text> : null}
       {days.map((day) => (
         <Pressable key={day.date} style={ui.card} onPress={() => router.push({ pathname: "/settings/photos/[date]", params: { date: day.date } })}>
           <Text style={ui.cardTitle}>{day.date}</Text>
-          <Text style={ui.body}>
-            {day.photos} photos · {day.food} looked like food · {day.meals} meals · {day.workouts} {day.workouts === 1 ? "workout" : "workouts"}
-          </Text>
+          <Text style={ui.body}>{daySummary(day)}</Text>
         </Pressable>
       ))}
       <Text style={ui.cardTitle}>Diagnostics</Text>
@@ -48,12 +43,9 @@ export default function PhotoLogScreen() {
       <Text style={ui.meta}>
         {totals.photos} photos checked · {totals.food} looked like food · {totals.meals} meals
       </Text>
-      {passes.slice(0, 8).map((pass) => (
-        <Text key={pass.ranAt} style={ui.meta}>
-          {pass.ranAt.slice(11, 16)} {pass.reason} · {Math.round(pass.durationMs / 1000)}s
-          {pass.error ? ` · ${pass.error}` : ""}
-        </Text>
-      ))}
+      <Pressable style={ui.secondary} onPress={() => router.push("/settings/debug")}>
+        <Text style={ui.secondaryText}>Debug log</Text>
+      </Pressable>
       <Pressable
         style={ui.secondary}
         onPress={() => {
@@ -65,4 +57,12 @@ export default function PhotoLogScreen() {
       </Pressable>
     </DetailScreen>
   );
+}
+
+function daySummary(day: AuditDay): string {
+  const parts = [`${day.photos} photos`, `${day.food} looked like food`, `${day.meals} ${day.meals === 1 ? "meal" : "meals"}`];
+  if (day.steps != null) parts.push(`${Math.round(day.steps)} steps`);
+  if (day.activeKcal != null) parts.push(`${Math.round(day.activeKcal)} kcal burned`);
+  if (day.workouts > 0) parts.push(`${day.workouts} ${day.workouts === 1 ? "workout" : "workouts"}`);
+  return parts.join(" · ");
 }

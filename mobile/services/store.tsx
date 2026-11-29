@@ -81,6 +81,8 @@ interface Store {
   photoScan: PhotoScanState;
   calorieNotice: string | null;
   dismissCalorieNotice: () => void;
+  /** Local calendar day the Log should show after a photo is logged. */
+  focusDate: string | null;
   lastSyncedAt: string | null;
   loadDay: (date: string) => Promise<DayLog>;
   loadWeek: (from: string, to: string) => Promise<Record<string, WeekDayStatus>>;
@@ -129,6 +131,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [sessionExpired, setSessionExpired] = useState(false);
   const [photoScan, setPhotoScan] = useState<PhotoScanState>({ active: false, message: null, access: null });
   const [calorieNotice, setCalorieNotice] = useState<string | null>(null);
+  const [focusDate, setFocusDate] = useState<string | null>(null);
 
   /**
    * Stores a new session. Re-signing into the account already on this phone keeps its data and queued
@@ -297,6 +300,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       photoScan,
       calorieNotice,
       dismissCalorieNotice: () => setCalorieNotice(null),
+      focusDate,
       lastSyncedAt,
       loadDay: (date) => {
         if (!db) throw new Error("Database is not open");
@@ -501,6 +505,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           onDeviceVerdict,
           onDeviceLabels,
         });
+        if (result.kind === "meal") setFocusDate(when.localDate);
         // The meal is already in the local log. Refresh before sync so a picker blur cannot skip the update.
         setRefreshToken((token) => token + 1);
         try {
@@ -576,7 +581,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setRefreshToken((token) => token + 1);
       },
     }),
-    [account, calorieNotice, db, goals, health, lastSyncedAt, mode, pending, photoConsent, photoScan, refreshToken, sessionExpired, syncError, syncing],
+    [account, calorieNotice, db, focusDate, goals, health, lastSyncedAt, mode, pending, photoConsent, photoScan, refreshToken, sessionExpired, syncError, syncing],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

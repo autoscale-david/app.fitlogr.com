@@ -7,6 +7,8 @@ import {
   type PhotoSource,
 } from "@fitlogr/shared";
 import { ApiError, OfflineError, SessionExpired, api } from "../api";
+import { debugLog } from "../engine/debugLog";
+import { errorText } from "./multipart";
 import { deviceTimeZone, localDateISO } from "../dates";
 import { readSetting, writeServerMeal, writeSetting, type MealItemRecord } from "../db";
 import type { PreparedMealImage } from "./prepare";
@@ -65,6 +67,11 @@ export async function importPreparedPhoto(
 
   inFlight.add(assetId);
   try {
+    await debugLog(db, {
+      area: "photo",
+      message: `Sending ${input.source} photo for ${input.localDate}${input.forceMeal ? " (chosen in the app)" : ""}`,
+      detail: { assetId, capturedAt: input.capturedAt, bytes: image.bytes.byteLength },
+    });
     const hashes = await api.send<CheckHashesResponse>("POST", "/photos/check-hashes", {
       items: [
         {
@@ -99,10 +106,9 @@ export async function importPreparedPhoto(
       ...(input.onDeviceVerdict ? { on_device_verdict: input.onDeviceVerdict } : {}),
       ...(input.onDeviceLabels ? { on_device_labels: input.onDeviceLabels } : {}),
     };
-    const form = new FormData();
-    form.append("metadata", JSON.stringify(metadata));
-    form.append("image", { uri: image.uri, name: "meal.jpg", type: "image/jpeg" } as unknown as Blob);
-    const analyzed = await api.upload<AnalyzePhotoResponse>("/photos/analyze", form);
+    // Bytes, not a `{ uri }` form part. Expo's fetch rejects that part before the request leaves the phone
+    // and the failure used to be reported as "offline" even on a working connection.
+    const analyzed = await api.uploadJpeg<AnalyzePhotoResponse>("/photos/analyze", metadata, image.bytes);
     if (analyzed.meal) {
       await writeServerMeal(db, {
         id: analyzed.meal.id,
@@ -132,6 +138,13 @@ export async function importPreparedPhoto(
       confidence: analyzed.estimate?.confidence ?? null,
       estimate: analyzed.estimate ?? null,
     };
+    await debugLog(db, {
+      area: "analysis",
+      message: analyzed.meal
+        ? `Meal on ${analyzed.meal.local_date}: ${analyzed.meal.name}`
+        : `No meal. outcome ${analyzed.outcome}, classification ${analyzed.classification ?? "none"}`,
+      detail: { assetId, outcome: analyzed.outcome, classification: analyzed.classification, mealId: analyzed.meal?.id ?? null },
+    });
     if (analyzed.outcome === "not_meal") {
       const workout = analyzed.classification === "workout";
       return { kind: "not_meal", message: workout ? "Workout photo recorded." : "That doesn't look like a meal, so it wasn't added.", ...shared };
@@ -141,6 +154,11 @@ export async function importPreparedPhoto(
   } catch (error) {
     if (error instanceof OfflineError) {
       await remember(db, assetId, image, input.capturedAt, "pending", null);
+      await debugLog(db, {
+        area: "photo",
+        message: "Called offline after a retry. The photo stays pending.",
+        detail: { assetId, reason: error.reason },
+      });
       return { kind: "offline", message: "You're offline. fitlogr will send this photo when you reconnect." };
     }
     if (error instanceof SessionExpired) throw error;
@@ -154,7 +172,12 @@ export async function importPreparedPhoto(
       return { kind: "consent", message: "Agree to photo analysis before sending a meal photo." };
     }
     await remember(db, assetId, image, input.capturedAt, "error", null);
-    const message = error instanceof ApiError ? error.message : "The photo could not be analyzed.";
+    const message = error instanceof ApiError ? error.message : `The photo could not be sent. ${errorText(error)}`;
+    await debugLog(db, {
+      area: "analysis",
+      message: "Photo did not become a meal",
+      detail: { assetId, message, name: error instanceof Error ? error.name : "unknown" },
+    });
     return { kind: "error", message };
   } finally {
     inFlight.delete(assetId);

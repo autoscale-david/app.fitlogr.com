@@ -1,5 +1,6 @@
 import Constants from "expo-constants";
 import type { AuthSessionResponse, AuthRefreshResponse, MeResponse, Settings, SyncChangesResponse } from "@fitlogr/shared";
+import { errorText, isTransportFailure, multipartJpeg } from "./photos/multipart";
 import { clearSession, readSession, saveSession } from "./session";
 
 export class ApiError extends Error {
@@ -23,9 +24,13 @@ function retryAfter(response: Response): number | null {
 }
 
 export class OfflineError extends Error {
-  constructor() {
+  /** The thrown fetch message. Shown in the debug log, not as the user-facing sentence. */
+  readonly reason: string;
+
+  constructor(reason = "The request did not reach fitlogr") {
     super("You are offline");
     this.name = "OfflineError";
+    this.reason = reason;
   }
 }
 
@@ -65,8 +70,8 @@ async function doRefresh(): Promise<void> {
       headers: { accept: "application/json", "content-type": "application/json" },
       body: JSON.stringify({ refresh_token: current.refreshToken }),
     });
-  } catch {
-    throw new OfflineError();
+  } catch (error) {
+    throw classifyTransport(error);
   }
   if (response.status === 401) {
     await clearSession();
@@ -80,10 +85,17 @@ async function doRefresh(): Promise<void> {
 }
 
 export async function apiRequest<T>(method: string, path: string, body?: unknown, authenticated = true): Promise<T> {
-  return send<T>(method, path, body, authenticated, false);
+  return send<T>(method, path, body, authenticated, false, false);
 }
 
-async function send<T>(method: string, path: string, body: unknown, authenticated: boolean, retried: boolean): Promise<T> {
+async function send<T>(
+  method: string,
+  path: string,
+  body: unknown,
+  authenticated: boolean,
+  retried: boolean,
+  transportRetried: boolean,
+): Promise<T> {
   const session = authenticated ? await readSession() : { accessToken: null, refreshToken: null, expiresAt: null };
   let response: Response;
   try {
@@ -96,12 +108,16 @@ async function send<T>(method: string, path: string, body: unknown, authenticate
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-  } catch {
-    throw new OfflineError();
+  } catch (error) {
+    if (!transportRetried && isTransportFailure(error)) {
+      await wait(500);
+      return send<T>(method, path, body, authenticated, retried, true);
+    }
+    throw classifyTransport(error);
   }
   if (response.status === 401 && authenticated && !retried && session.refreshToken && path !== "/auth/refresh") {
     await refreshTokens();
-    return send<T>(method, path, body, authenticated, true);
+    return send<T>(method, path, body, authenticated, true, transportRetried);
   }
   const payload = (await response.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
   if (!response.ok) {
@@ -126,10 +142,68 @@ export const api = {
     apiRequest<SyncChangesResponse>("GET", `/sync/changes?limit=200${since ? `&since=${encodeURIComponent(since)}` : ""}`),
   send: apiRequest,
   upload: apiForm,
+  uploadJpeg,
 };
+
+export async function uploadJpeg<T>(path: string, metadata: unknown, jpeg: Uint8Array): Promise<T> {
+  const { body, contentType } = multipartJpeg(metadata, jpeg);
+  return sendBytes<T>(path, body, contentType, false, false);
+}
 
 export async function apiForm<T>(path: string, form: FormData): Promise<T> {
   return sendForm<T>(path, form, false);
+}
+
+async function sendBytes<T>(
+  path: string,
+  body: Uint8Array,
+  contentType: string,
+  retried: boolean,
+  transportRetried: boolean,
+): Promise<T> {
+  const session = await readSession();
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl()}${path}`, {
+      method: "POST",
+      headers: {
+        accept: "application/json",
+        "content-type": contentType,
+        ...(session.accessToken ? { authorization: `Bearer ${session.accessToken}` } : {}),
+      },
+      body: body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) as ArrayBuffer,
+    });
+  } catch (error) {
+    if (!transportRetried && isTransportFailure(error)) {
+      await wait(500);
+      return sendBytes<T>(path, body, contentType, retried, true);
+    }
+    throw classifyTransport(error);
+  }
+  if (response.status === 401 && !retried && session.refreshToken) {
+    await refreshTokens();
+    return sendBytes<T>(path, body, contentType, true, transportRetried);
+  }
+  const payload = (await response.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
+  if (!response.ok) {
+    if (response.status === 401) throw new SessionExpired();
+    throw new ApiError(
+      response.status,
+      payload?.error?.code ?? "INTERNAL_ERROR",
+      payload?.error?.message ?? "Request failed",
+      retryAfter(response),
+    );
+  }
+  return payload as T;
+}
+
+function classifyTransport(error: unknown): Error {
+  if (isTransportFailure(error)) return new OfflineError(errorText(error));
+  return error instanceof Error ? error : new Error(errorText(error));
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function sendForm<T>(path: string, form: FormData, retried: boolean): Promise<T> {
@@ -144,8 +218,8 @@ async function sendForm<T>(path: string, form: FormData, retried: boolean): Prom
       },
       body: form,
     });
-  } catch {
-    throw new OfflineError();
+  } catch (error) {
+    throw classifyTransport(error);
   }
   if (response.status === 401 && !retried && session.refreshToken) {
     await refreshTokens();

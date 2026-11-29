@@ -5,6 +5,7 @@ import { PHOTO_LIMITS, dHashFromLuma, pngLuma } from "@fitlogr/shared";
 
 export interface PreparedMealImage {
   uri: string;
+  bytes: Uint8Array;
   sha256: string;
   dhash: string | null;
   width: number;
@@ -23,6 +24,7 @@ export async function prepareMealImage(uri: string): Promise<PreparedMealImage> 
   const sha256 = await sha256Hex(bytes);
   return {
     uri: saved.uri,
+    bytes,
     sha256,
     dhash: await perceptualHash(uri),
     width: saved.width,

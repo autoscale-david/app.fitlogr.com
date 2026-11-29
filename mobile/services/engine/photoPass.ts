@@ -6,6 +6,7 @@ import { importPreparedPhoto, type ImportResult } from "../photos/upload";
 import { loadAuditMap, saveAuditRow } from "./audit";
 import { CLASSIFIER_POLICY_VERSION, decideLabels, getClassifier } from "./classifier";
 import { runPipeline, type AnalyzeOutcome, type PipelineCounts, type PipelinePhoto, type PipelineResult } from "./pipeline";
+import { debugLog } from "./debugLog";
 import { copyMealThumb } from "./thumbs";
 
 export const HISTORY_DAYS_KEY = "photo_history_days";
@@ -77,6 +78,13 @@ export async function runPhotoPipeline(
   for (const [id, row] of rows) {
     if (before.get(id) === JSON.stringify(row) && !thumbs.has(id)) continue;
     await saveAuditRow(db, row, thumbs.get(id) ?? null);
+    if (row.aiState === "not_sent") {
+      await debugLog(db, {
+        area: "scan",
+        message: `Kept on the phone (${row.verdict ?? "unchecked"}) for ${row.captureDate}. Not sent, so no meal.`,
+        detail: { assetId: id },
+      });
+    }
   }
   if (result.resumeAtMs) await writeSetting(db, RESUME_AT_KEY, String(result.resumeAtMs));
   else await writeSetting(db, RESUME_AT_KEY, "");
@@ -129,7 +137,19 @@ async function analyzePhoto(
     if (thumb) thumbs.set(photo.id, thumb);
     onMeal?.();
   }
+  await debugLog(db, {
+    area: "scan",
+    message: scanDecision(result, row.captureDate),
+    detail: { assetId: photo.id, kind: result.kind, localDate: row.captureDate, mealId: result.mealId ?? null },
+  });
   return mapImport(result);
+}
+
+function scanDecision(result: ImportResult, localDate: string): string {
+  if (result.kind === "meal") return `Scan logged a meal on ${localDate}`;
+  if (result.kind === "offline") return `Scan left the photo pending. ${result.message}`;
+  if (result.kind === "not_meal") return `Scan did not add a meal on ${localDate}. ${result.message}`;
+  return `Scan result ${result.kind} on ${localDate}. ${result.message}`;
 }
 
 function mapImport(result: ImportResult): AnalyzeOutcome {

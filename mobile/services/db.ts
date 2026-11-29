@@ -235,6 +235,13 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
   }
   await db.execAsync("CREATE INDEX IF NOT EXISTS idx_local_media_capture_date ON local_media_assets(capture_date)");
   await db.execAsync(`
+    CREATE TABLE IF NOT EXISTS debug_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at TEXT NOT NULL,
+      area TEXT NOT NULL,
+      message TEXT NOT NULL,
+      detail_json TEXT
+    );
     CREATE TABLE IF NOT EXISTS pass_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ran_at TEXT NOT NULL,

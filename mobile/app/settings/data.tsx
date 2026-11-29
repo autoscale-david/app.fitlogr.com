@@ -25,8 +25,12 @@ export default function MyDataScreen() {
         onRetry={() => void store.sync(true)}
       />
       <Pressable style={ui.card} onPress={() => router.push("/settings/photos")}>
-        <Text style={ui.cardTitle}>Photo log</Text>
-        <Text style={ui.body}>Every photo fitlogr checked, by day.</Text>
+        <Text style={ui.cardTitle}>Daily log</Text>
+        <Text style={ui.body}>Photos, meals, and health for each day.</Text>
+      </Pressable>
+      <Pressable style={ui.card} onPress={() => router.push("/settings/debug")}>
+        <Text style={ui.cardTitle}>Debug log</Text>
+        <Text style={ui.body}>Why a photo was sent, kept, or called offline.</Text>
       </Pressable>
       <Pressable style={ui.card} onPress={() => router.push("/setup")}>
         <Text style={ui.cardTitle}>Finish setup</Text>
