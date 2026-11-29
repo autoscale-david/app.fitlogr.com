@@ -1,5 +1,11 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import { resolveThumb } from "./thumbs";
+import { addDays, localDateISO } from "../dates";
+
+export interface HistoryWindowCounts {
+  photos: number;
+  healthRecords: number;
+  meals: number;
+}
 
 export interface AuditDay {
   date: string;
@@ -185,7 +191,8 @@ export async function listAuditEntries(db: SQLiteDatabase, date: string, filter:
     estimate: parseEstimate(row.ai_estimate_json),
     remotePhotoId: row.remote_photo_id,
     mealId: row.meal_id,
-    thumbUri: resolveThumb(row.thumb_uri),
+    // As stored. The screen resolves it to where the file is now; this module stays free of native imports.
+    thumbUri: row.thumb_uri,
     error: row.last_error,
     classifiedAt: row.classified_at,
     aiAt: row.ai_at,
@@ -214,4 +221,38 @@ function parseEstimate(raw: string | null): AuditEntry["estimate"] {
   } catch {
     return null;
   }
+}
+
+export async function summarizeHistoryWindow(
+  db: SQLiteDatabase,
+  days: number,
+  now = new Date(),
+): Promise<HistoryWindowCounts> {
+  const clamped = Math.min(365, Math.max(1, Math.round(days)));
+  const sinceDate = addDays(localDateISO(now), -(clamped - 1));
+  const photosRow = await db.getFirstAsync<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM local_media_assets WHERE capture_date IS NOT NULL AND capture_date >= ?`,
+    sinceDate,
+  );
+  const mealsRow = await db.getFirstAsync<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM meals WHERE substr(local_date, 1, 10) >= ?`,
+    sinceDate,
+  );
+  const activityRow = await db.getFirstAsync<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM daily_activity WHERE local_date >= ?`,
+    sinceDate,
+  );
+  const workoutsRow = await db.getFirstAsync<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM workouts WHERE substr(local_date, 1, 10) >= ?`,
+    sinceDate,
+  );
+  const weightsRow = await db.getFirstAsync<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM weights WHERE local_date >= ?`,
+    sinceDate,
+  );
+  return {
+    photos: Number(photosRow?.n) || 0,
+    meals: Number(mealsRow?.n) || 0,
+    healthRecords: (Number(activityRow?.n) || 0) + (Number(workoutsRow?.n) || 0) + (Number(weightsRow?.n) || 0),
+  };
 }

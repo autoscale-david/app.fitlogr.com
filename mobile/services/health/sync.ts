@@ -3,6 +3,8 @@ import * as Crypto from "expo-crypto";
 import type { HealthSyncRecord, HealthSyncRequest } from "@fitlogr/shared";
 import { randomUuid } from "../encoding";
 import { readSetting, writeSetting } from "../db";
+import { readRuntimeDiagnostics } from "../diagnostics";
+import { debugLog } from "../engine/debugLog";
 import { deviceId } from "../session";
 import { applyHealthRecords } from "./local";
 import { getHealthProvider } from "./runtime";
@@ -27,22 +29,59 @@ export async function readHealthConnection(db: SQLiteDatabase): Promise<HealthCo
 
 export async function syncAppleHealth(db: SQLiteDatabase, options: { force: boolean; upload: boolean }): Promise<HealthConnection> {
   const provider = getHealthProvider();
-  if (provider.id !== "healthkit") return readHealthConnection(db);
+  if (provider.id !== "healthkit") {
+    await debugLog(db, {
+      area: "health",
+      message: `Apple Health sync skipped: provider is ${provider.id}.`,
+      detail: { force: options.force, upload: options.upload, diagnostics: readRuntimeDiagnostics() },
+    });
+    return readHealthConnection(db);
+  }
   const last = await readSetting(db, "health_synced_at");
-  if (!options.force && last && Date.now() - Date.parse(last) < FOREGROUND_GAP_MS) return readHealthConnection(db);
+  if (!options.force && last && Date.now() - Date.parse(last) < FOREGROUND_GAP_MS) {
+    await debugLog(db, {
+      area: "health",
+      message: "Apple Health sync skipped: synced less than 5 minutes ago.",
+      detail: { lastSyncedAt: last },
+    });
+    return readHealthConnection(db);
+  }
   const permission = await provider.getPermissionState();
-  if (permission !== "authorized") return readHealthConnection(db);
+  if (permission !== "authorized") {
+    await debugLog(db, {
+      area: "health",
+      message: `Apple Health sync skipped: permission is ${permission}.`,
+      detail: { force: options.force, permission },
+    });
+    return readHealthConnection(db);
+  }
 
-  const stored = await db.getAllAsync<{ source: string; cursor_value: string | null }>("SELECT source, cursor_value FROM health_checkpoints");
-  const checkpoints: Record<string, string | null> = {};
-  for (const row of stored) checkpoints[row.source] = row.cursor_value;
-  const batch = await provider.syncIncremental(checkpoints);
-  await applyHealthRecords(db, batch.records);
-  if (options.upload && batch.records.length > 0) await enqueueHealthSync(db, await deviceId(), batch.records, batch.nextCheckpoints);
-  else if (options.upload) await enqueueCheckpoints(db, await deviceId(), batch.nextCheckpoints);
-  await saveCheckpoints(db, batch.nextCheckpoints);
-  await writeSetting(db, "health_synced_at", new Date().toISOString());
-  return readHealthConnection(db);
+  try {
+    const stored = await db.getAllAsync<{ source: string; cursor_value: string | null }>("SELECT source, cursor_value FROM health_checkpoints");
+    const checkpoints: Record<string, string | null> = {};
+    for (const row of stored) checkpoints[row.source] = row.cursor_value;
+    const batch = await provider.syncIncremental(checkpoints);
+    await applyHealthRecords(db, batch.records);
+    if (options.upload && batch.records.length > 0) await enqueueHealthSync(db, await deviceId(), batch.records, batch.nextCheckpoints);
+    else if (options.upload) await enqueueCheckpoints(db, await deviceId(), batch.nextCheckpoints);
+    await saveCheckpoints(db, batch.nextCheckpoints);
+    await writeSetting(db, "health_synced_at", new Date().toISOString());
+    const workouts = batch.records.filter((record) => record.record_type === "workout").length;
+    await debugLog(db, {
+      area: "health",
+      message: `Apple Health synced ${batch.records.length} records (${workouts} workouts).`,
+      detail: { force: options.force, upload: options.upload, records: batch.records.length, workouts },
+    });
+    return readHealthConnection(db);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await debugLog(db, {
+      area: "health",
+      message: `Apple Health sync failed: ${message}`,
+      detail: { force: options.force, upload: options.upload, error: message },
+    });
+    throw error;
+  }
 }
 
 async function saveCheckpoints(db: SQLiteDatabase, checkpoints: Record<string, string | null>): Promise<void> {

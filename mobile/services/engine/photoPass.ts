@@ -1,7 +1,7 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 import { AppState } from "react-native";
 import { SessionExpired } from "../api";
-import { localDateISO } from "../dates";
+import { localDateISO, startOfLocalDay } from "../dates";
 import { debugLog, shortId } from "../debugLog";
 import { readSetting, writeSetting } from "../db";
 import { libraryAccess, prepareLibraryPhoto, walkLibraryPhotos, type LibraryAccess } from "../photos/library";
@@ -61,7 +61,8 @@ export async function runPhotoPipeline(
   }
 
   const days = await historyDays(db, options.days);
-  const since = Date.now() - days * 24 * 60 * 60 * 1000;
+  // From local midnight, so "90 days" covers whole days and the first day is not cut at the current hour.
+  const since = startOfLocalDay(new Date(), Math.max(1, days) - 1);
   const discovered: PipelinePhoto[] = [];
   try {
     await walkLibraryPhotos({ since, signal: options.signal }, async (photo) => {

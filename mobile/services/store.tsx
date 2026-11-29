@@ -460,12 +460,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (!db) return null;
         try {
           const provider = getHealthProvider();
-          if (provider.id === "healthkit" && (await provider.getPermissionState()) !== "authorized") {
-            await provider.requestPermissions();
+          const before = await provider.getPermissionState();
+          debugLog("health", `Apple Health connect tapped (provider ${provider.id}, permission ${before})`);
+          if (provider.id === "healthkit" && before !== "authorized") {
+            const after = await provider.requestPermissions();
+            debugLog("health", `Apple Health permission request finished: ${after}`);
             // Background delivery only starts for observers registered after access is granted.
             armHealthWake();
           }
         } catch (error) {
+          debugLog("health", `Apple Health connect failed: ${describeError(error)}`);
           setSyncError(error instanceof Error ? error.message : "Apple Health sync failed");
           const connection = await readHealthConnection(db);
           setHealth(connection);
@@ -624,7 +628,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
       importHealthHistory: async (days) => {
         if (!db || mode !== "account") return { message: "Sign in with Google before importing Apple Health.", total: 0, workouts: 0 };
+        // The engine imports Apple Health for the same window during a history pass. Doing it again
+        // here would read and upload up to a year of records a second time.
+        const done = Number(await readSetting(db, "health_history_days"));
+        if (Number.isFinite(done) && done >= days) return { message: "", total: 0, workouts: 0 };
         const result = await syncHealthHistory(db, days);
+        if (result.status === "imported" || result.status === "empty") await writeSetting(db, "health_history_days", String(days));
         setRefreshToken((token) => token + 1);
         return { message: result.message, total: result.records, workouts: result.workouts };
       },

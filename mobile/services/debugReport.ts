@@ -6,6 +6,7 @@ import { AI_PHOTO_CONSENT_VERSION } from "@fitlogr/shared";
 import nativeClassifier from "../modules/photo-classifier";
 import { openFitlogrDatabase, readMode, readSetting } from "./db";
 import { formatDebugLines, readDebugLog } from "./debugLog";
+import { collectRuntimeDiagnostics } from "./diagnostics";
 import { listPasses } from "./engine/activity";
 import { CLASSIFIER_POLICY_VERSION } from "./engine/classifier";
 import { readHealthConnection } from "./health";
@@ -79,6 +80,17 @@ export async function buildDebugReport(logLines = 600): Promise<string> {
     `platform: ${Platform.OS} ${String(Platform.Version)} · app state ${AppState.currentState}`,
     `ownership: ${Constants.executionEnvironment}`,
   ]);
+
+  // What decides whether the native features run at all. A wrong "Expo Go: yes" switches them off.
+  await section("Runtime", lines, async () => {
+    const runtime = await collectRuntimeDiagnostics();
+    return [
+      `expo go: ${runtime.isExpoGo ? "YES (native features are switched off)" : "no"} · execution environment ${runtime.executionEnvironment ?? "?"} · ownership ${runtime.appOwnership ?? "none"}`,
+      `build number: ${runtime.buildNumber ?? "?"}`,
+      `healthkit module: ${runtime.healthKitLoaded ? "loaded" : `MISSING${runtime.healthKitError ? ` (${runtime.healthKitError})` : ""}`} · provider ${runtime.healthProviderId} · permission ${runtime.healthPermission}`,
+      `photo classifier: ${runtime.photoClassifierLoaded ? `loaded (${runtime.photoClassifierId})` : "MISSING"} · photos access ${runtime.photosPermission}`,
+    ];
+  });
 
   await section("Classifier", lines, async () => {
     if (!nativeClassifier) {

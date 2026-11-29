@@ -7,6 +7,7 @@ import { dayHealth, listAuditEntries, type AuditEntry, type AuditFilter, type Da
 import { openFitlogrDatabase } from "../../../services/db";
 import { localDateISO } from "../../../services/dates";
 import { recordImport } from "../../../services/engine/photoPass";
+import { resolveThumb } from "../../../services/engine/thumbs";
 import { prepareLibraryPhoto } from "../../../services/photos/library";
 import { importPreparedPhoto } from "../../../services/photos/upload";
 import { useStore } from "../../../services/store";
@@ -215,7 +216,8 @@ function HealthBlock({ health }: { health: DayHealth }) {
 function PhotoThumb({ row, large }: { row: AuditEntry; large?: boolean }) {
   // Rejected photos are shown from the library id only. fitlogr does not keep a copy of them.
   const library = row.id.startsWith("ph://") || row.id.startsWith("file:") ? row.id : null;
-  const sources = [row.thumbUri, library].filter((source, index, all): source is string => Boolean(source) && all.indexOf(source) === index);
+  // iOS can move the app's folder on an update, so the kept copy is looked up by file name.
+  const sources = [resolveThumb(row.thumbUri), library].filter((source, index, all): source is string => Boolean(source) && all.indexOf(source) === index);
   const size = large ? 220 : 56;
   const [tried, setTried] = useState(0);
   const uri = sources[tried];

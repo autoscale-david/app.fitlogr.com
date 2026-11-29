@@ -10,6 +10,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
+      expo: stub("expo"),
       "expo-media-library": stub("expo-media-library"),
       "expo-constants": stub("expo-constants"),
       "photo-classifier-native": stub("photo-classifier"),

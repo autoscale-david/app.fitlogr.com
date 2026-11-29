@@ -251,6 +251,7 @@ async function executePass(request: PassRequest & { budgetMs: number }, onLeftFo
   }
   if ((await readSetting(db, "ai_photo_consent_version")) !== AI_PHOTO_CONSENT_VERSION) {
     debugLog("pass", `end ${request.reason}: no photo step, photo analysis has not been agreed to`);
+    await recordPass(db, { reason: request.reason, durationMs: Date.now() - started, counts: null, error: "photo analysis not agreed to yet" });
     emit({ type: "state" });
     return { ran: true, photos: null, error: null };
   }
