@@ -49,6 +49,9 @@ export default function LogScreen() {
     if (/^\d{4}-\d{2}-\d{2}$/.test(date)) setSelected(date);
   }, [params.date]);
   useEffect(() => {
+    if (store.focusDate && /^\d{4}-\d{2}-\d{2}$/.test(store.focusDate)) setSelected(store.focusDate);
+  }, [store.focusDate]);
+  useEffect(() => {
     if (!store.ready) return;
     void store.readLocal("setup_done").then((done) => {
       if (done !== "1") router.replace("/setup");

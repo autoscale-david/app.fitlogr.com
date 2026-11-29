@@ -63,11 +63,17 @@ export async function runPhotoPipeline(
   const days = await historyDays(db, options.days);
   const since = Date.now() - days * 24 * 60 * 60 * 1000;
   const discovered: PipelinePhoto[] = [];
-  await walkLibraryPhotos({ since, signal: options.signal }, async (photo) => {
-    if (!photo.captured) return true;
-    discovered.push({ id: photo.id, capturedAtMs: photo.captured.getTime(), screenshot: photo.screenshot });
-    return true;
-  });
+  try {
+    await walkLibraryPhotos({ since, signal: options.signal }, async (photo) => {
+      if (!photo.captured) return true;
+      discovered.push({ id: photo.id, capturedAtMs: photo.captured.getTime(), screenshot: photo.screenshot });
+      return true;
+    });
+  } catch (error) {
+    // The walk goes newest first, so what was found before it stopped is the part that matters most.
+    debugLog("photos", `library walk stopped early after ${discovered.length} photos`, error);
+    if (discovered.length === 0) throw error;
+  }
   const rows = await loadAuditMap(db, discovered.map((photo) => photo.id));
   const resumeRaw = await readSetting(db, RESUME_AT_KEY);
   const resumeAtMs = resumeRaw ? Number(resumeRaw) : null;

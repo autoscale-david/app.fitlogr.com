@@ -133,6 +133,36 @@ describe("photo pipeline", () => {
     expect(isFinalAudit(rows.get("bad-send")!)).toBe(false);
   });
 
+  it("retries an unreadable photo and still logs the next one", async () => {
+    const photos = [photo("bad", 0), photo("ok", 1)];
+    const rows = new Map<string, PipelineRow>();
+    const analysed: string[] = [];
+    await runPipeline({
+      ...base(photos, rows),
+      analyze: async (item) => {
+        analysed.push(item.id);
+        if (item.id === "bad") return { kind: "error", message: "Could not read the photo" };
+        return { kind: "meal", name: "Yogurt", kcal: 200, mealId: "ok" };
+      },
+    });
+    expect(analysed).toEqual(["bad", "ok"]);
+    expect(rows.get("bad")?.aiState).toBe("error");
+    expect(rows.get("ok")?.aiState).toBe("meal");
+
+    analysed.length = 0;
+    await runPipeline({
+      ...base(photos, rows),
+      // A failed send waits five minutes before it is tried again.
+      nowMs: base(photos, rows).nowMs + 6 * 60_000,
+      analyze: async (item) => {
+        analysed.push(item.id);
+        return { kind: "meal", name: item.id, kcal: 10, mealId: item.id };
+      },
+    });
+    expect(analysed).toEqual(["bad"]);
+    expect(rows.get("ok")?.aiState).toBe("meal");
+  });
+
   it("a simulated background pass respects the time budget and leaves the rest queued", async () => {
     const photos = [photo("one", 0), photo("two", 1), photo("three", 2)];
     const rows = new Map<string, PipelineRow>();

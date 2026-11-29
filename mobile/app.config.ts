@@ -13,7 +13,7 @@ const config: ExpoConfig = {
   slug: "fitlogr",
   owner: "davidcgweb",
   scheme: "fitlogr",
-  version: "0.2.1",
+  version: "0.2.2",
   orientation: "portrait",
   icon: "./assets/logo.png",
   userInterfaceStyle: "dark",

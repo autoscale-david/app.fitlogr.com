@@ -84,6 +84,8 @@ interface Store {
   photoScan: PhotoScanState;
   calorieNotice: string | null;
   dismissCalorieNotice: () => void;
+  /** Local calendar day the Log should show after a photo is logged. */
+  focusDate: string | null;
   lastSyncedAt: string | null;
   loadDay: (date: string) => Promise<DayLog>;
   loadWeek: (from: string, to: string) => Promise<Record<string, WeekDayStatus>>;
@@ -100,7 +102,8 @@ interface Store {
   restoreSample: () => Promise<void>;
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
-  sync: (force?: boolean) => Promise<void>;
+  /** `recentPhotos` also checks the photo library right away, newest first ("Sync now"). */
+  sync: (force?: boolean, recentPhotos?: boolean) => Promise<void>;
   syncHealth: () => Promise<HealthConnection | null>;
   readMeal: (id: string) => Promise<(MealRecord & { pendingCreate: boolean }) | null>;
   saveMeal: (meal: MealRecord, pendingCreate: boolean) => Promise<void>;
@@ -132,6 +135,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [sessionExpired, setSessionExpired] = useState(false);
   const [photoScan, setPhotoScan] = useState<PhotoScanState>({ active: false, message: null, access: null });
   const [calorieNotice, setCalorieNotice] = useState<string | null>(null);
+  const [focusDate, setFocusDate] = useState<string | null>(null);
 
   /**
    * Stores a new session. Re-signing into the account already on this phone keeps its data and queued
@@ -160,7 +164,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setPending(await pendingChanges(database));
   }
 
-  async function runSync(database: SQLiteDatabase, force = false) {
+  async function runSync(database: SQLiteDatabase, force = false, recentPhotos = false) {
     const currentMode = (await readSetting(database, "data_mode")) === "account" ? "account" : "demo";
     if (currentMode !== "account") {
       setHealth(await readHealthConnection(database));
@@ -175,15 +179,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     setSyncing(true);
     try {
-      let rejected = (await syncAccount(database, force)).rejected;
-      await retryPendingPhotos(database);
+      let rejected = 0;
       let healthError: string | null = null;
+      // A failed account sync must not stop Apple Health or the photo check from running.
+      try {
+        rejected = (await syncAccount(database, force)).rejected;
+        await retryPendingPhotos(database);
+      } catch (error) {
+        if (error instanceof SessionExpired) throw error;
+        healthError = error instanceof Error ? error.message : "Sync failed";
+      }
       try {
         await syncAppleHealth(database, { force, upload: true });
         rejected += (await syncAccount(database, true)).rejected;
       } catch (error) {
         if (error instanceof SessionExpired) throw error;
-        healthError = error instanceof Error ? error.message : "Apple Health sync failed";
+        healthError = healthError ?? (error instanceof Error ? error.message : "Apple Health sync failed");
+      }
+      if (recentPhotos && AppState.currentState === "active") {
+        // Through the engine, so it cannot run alongside another pass over the same photos. The pass
+        // takes the newest photos first and reports its progress through the engine's events. Not
+        // awaited: an import can run for minutes, and later syncs must not queue behind it.
+        setPhotoScan((current) => ({ ...current, active: true, message: "Checking your photos, newest first…" }));
+        void runPass({ reason: "manual", active: true }).catch(() => {
+          setPhotoScan((current) => ({ ...current, active: false }));
+        });
       }
       setGoals(await readGoals(database));
       setHealth(await readHealthConnection(database));
@@ -210,8 +230,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  function sync(database: SQLiteDatabase, force = false) {
-    const run = syncChain.then(() => runSync(database, force));
+  function sync(database: SQLiteDatabase, force = false, recentPhotos = false) {
+    const run = syncChain.then(() => runSync(database, force, recentPhotos));
     syncChain = run.then(
       () => undefined,
       () => undefined,
@@ -313,6 +333,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       photoScan,
       calorieNotice,
       dismissCalorieNotice: () => setCalorieNotice(null),
+      focusDate,
       lastSyncedAt,
       loadDay: (date) => {
         if (!db) throw new Error("Database is not open");
@@ -431,9 +452,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setPending(0);
         setRefreshToken((token) => token + 1);
       },
-      sync: (force = false) => {
+      sync: (force = false, recentPhotos = false) => {
         if (!db) return Promise.resolve();
-        return sync(db, force);
+        return sync(db, force, recentPhotos);
       },
       syncHealth: async () => {
         if (!db) return null;
@@ -528,6 +549,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           onDeviceLabels,
         });
         debugLog("photo", `photo added by hand -> ${result.kind}: ${result.message}`);
+        // Show the day the meal landed on, which is the photo's day and not always today.
+        if (result.kind === "meal") setFocusDate(when.localDate);
         // A photo added by hand appears in the photo log too, with what the on-device check said about it.
         await recordImport(db, {
           assetId: prepared.sha256,
@@ -631,7 +654,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setRefreshToken((token) => token + 1);
       },
     }),
-    [account, calorieNotice, db, goals, health, lastSyncedAt, mode, pending, photoConsent, photoScan, refreshToken, sessionExpired, syncError, syncing],
+    [account, calorieNotice, db, focusDate, goals, health, lastSyncedAt, mode, pending, photoConsent, photoScan, refreshToken, sessionExpired, syncError, syncing],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

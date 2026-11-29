@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { DetailScreen, ui } from "../../../components/settingsUi";
-import { listAuditEntries, type AuditEntry, type AuditFilter } from "../../../services/engine/auditQuery";
+import { dayHealth, listAuditEntries, type AuditEntry, type AuditFilter, type DayHealth } from "../../../services/engine/auditQuery";
 import { openFitlogrDatabase } from "../../../services/db";
 import { localDateISO } from "../../../services/dates";
 import { recordImport } from "../../../services/engine/photoPass";
@@ -25,6 +25,7 @@ export default function PhotoDayScreen() {
   const store = useStore();
   const [filter, setFilter] = useState<AuditFilter>("all");
   const [rows, setRows] = useState<AuditEntry[]>([]);
+  const [health, setHealth] = useState<DayHealth | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
@@ -33,6 +34,7 @@ export default function PhotoDayScreen() {
     if (!date) return;
     const db = await openFitlogrDatabase();
     setRows(await listAuditEntries(db, date, filter));
+    setHealth(await dayHealth(db, date).catch(() => null));
   }, [date, filter]);
 
   useFocusEffect(
@@ -137,7 +139,9 @@ export default function PhotoDayScreen() {
   ) : null;
 
   return (
-    <DetailScreen title={date || "Photo log"}>
+    <DetailScreen title={date || "Daily log"}>
+      {health ? <HealthBlock health={health} /> : null}
+      <Text style={[ui.cardTitle, styles.heading]}>Photos</Text>
       <View style={styles.filters}>
         {FILTERS.map((item) => (
           <Pressable key={item.id} onPress={() => setFilter(item.id)} style={[styles.chip, filter === item.id && styles.chipOn]}>
@@ -165,6 +169,7 @@ export default function PhotoDayScreen() {
               <Text style={ui.meta}>
                 {aiLine(row)}
                 {estimateLine(row)}
+                {row.aiState === "meal" && !row.mealId ? " · not on the log" : ""}
               </Text>
             </View>
           </Pressable>
@@ -174,6 +179,36 @@ export default function PhotoDayScreen() {
       ))}
       {note && !open ? <Text style={ui.body}>{note}</Text> : null}
     </DetailScreen>
+  );
+}
+
+/** The day's Apple Health totals and the meals on the log, so a photo can be checked against them. */
+function HealthBlock({ health }: { health: DayHealth }) {
+  const bits = [
+    health.steps != null ? `${Math.round(health.steps).toLocaleString("en-US")} steps` : null,
+    health.activeKcal != null ? `${Math.round(health.activeKcal)} kcal burned` : null,
+    health.avgHr != null ? `${Math.round(health.avgHr)} bpm` : null,
+    health.weightKg != null ? `${health.weightKg.toFixed(1)} kg` : null,
+  ].filter(Boolean);
+  return (
+    <View style={ui.card}>
+      <Text style={ui.cardTitle}>Health</Text>
+      <Text style={ui.body}>{bits.length ? bits.join(" · ") : "No health totals for this day."}</Text>
+      {health.workouts.map((workout) => (
+        <Text key={workout.id} style={ui.meta}>
+          {clock(workout.startTime)} {workout.name} · {Math.round(workout.kcal)} kcal · {workout.minutes} min
+        </Text>
+      ))}
+      <Text style={[ui.cardTitle, styles.heading]}>Meals on the log</Text>
+      {health.meals.length === 0 ? <Text style={ui.body}>No meal on this day.</Text> : null}
+      {health.meals.map((meal) => (
+        <Pressable key={meal.id} onPress={() => router.push({ pathname: "/meal/[id]", params: { id: meal.id } })}>
+          <Text style={ui.body}>
+            {clock(meal.eatenAt)} {meal.name} · {Math.round(meal.kcal)} kcal
+          </Text>
+        </Pressable>
+      ))}
+    </View>
   );
 }
 
@@ -275,6 +310,7 @@ function clock(iso: string | null): string {
 }
 
 const styles = StyleSheet.create({
+  heading: { marginTop: 10 },
   filters: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 },
   chip: { backgroundColor: "#222428", borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6 },
   chipOn: { backgroundColor: "#163524" },

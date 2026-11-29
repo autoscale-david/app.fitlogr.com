@@ -51,11 +51,11 @@ export function flushDebugLog(): Promise<void> {
       for (let start = 0; start < batch.length; start += 30) {
         const chunk = batch.slice(start, start + 30);
         await db.runAsync(
-          `INSERT INTO debug_log (at, tag, message) VALUES ${chunk.map(() => "(?, ?, ?)").join(", ")}`,
+          `INSERT INTO debug_lines (at, tag, message) VALUES ${chunk.map(() => "(?, ?, ?)").join(", ")}`,
           chunk.flatMap((line) => [line.at, line.tag, line.message]),
         );
       }
-      await db.runAsync("DELETE FROM debug_log WHERE id NOT IN (SELECT id FROM debug_log ORDER BY id DESC LIMIT ?)", KEEP_ROWS);
+      await db.runAsync("DELETE FROM debug_lines WHERE id NOT IN (SELECT id FROM debug_lines ORDER BY id DESC LIMIT ?)", KEEP_ROWS);
     })
     .catch(() => undefined);
   return saving;
@@ -67,7 +67,7 @@ export async function readDebugLog(limit = 800): Promise<DebugLine[]> {
   try {
     const db = await openFitlogrDatabase();
     const rows = await db.getAllAsync<DebugLine>(
-      "SELECT at, tag, message FROM (SELECT id, at, tag, message FROM debug_log ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+      "SELECT at, tag, message FROM (SELECT id, at, tag, message FROM debug_lines ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
       limit,
     );
     return rows;
@@ -81,7 +81,7 @@ export async function clearDebugLog(): Promise<void> {
   recent.length = 0;
   try {
     const db = await openFitlogrDatabase();
-    await db.runAsync("DELETE FROM debug_log");
+    await db.runAsync("DELETE FROM debug_lines");
   } catch {
     // The in-memory copy is already cleared.
   }

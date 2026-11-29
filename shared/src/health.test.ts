@@ -133,6 +133,17 @@ describe("HealthProvider Expo Go fallback", () => {
     );
   });
 
+  it("selects HealthKit in a dev client, which also reports storeClient", () => {
+    expect(
+      resolveHealthProviderKind({
+        os: "ios",
+        executionEnvironment: EXPO_GO_EXECUTION_ENVIRONMENT,
+        nativeModuleLoaded: true,
+        expoGo: false,
+      }),
+    ).toBe("healthkit");
+  });
+
   it("selects HealthKit only for a native iOS runtime with the module loaded", () => {
     expect(resolveHealthProviderKind({ os: "ios", executionEnvironment: "bare", nativeModuleLoaded: true })).toBe("healthkit");
     expect(resolveHealthProviderKind({ os: "ios", executionEnvironment: "standalone", nativeModuleLoaded: false })).toBe(

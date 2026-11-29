@@ -250,8 +250,10 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
       error TEXT
     );
   `);
+  // Named debug_lines, not debug_log: an earlier build created debug_log with different columns, and
+  // CREATE TABLE IF NOT EXISTS would keep that shape and every insert here would fail.
   await db.execAsync(`
-    CREATE TABLE IF NOT EXISTS debug_log (
+    CREATE TABLE IF NOT EXISTS debug_lines (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       at TEXT NOT NULL,
       tag TEXT NOT NULL,

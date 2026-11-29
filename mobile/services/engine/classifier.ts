@@ -1,6 +1,7 @@
 import { AppState } from "react-native";
 import { PHOTO_TRIAGE_POLICY, sendsForAnalysis, triage, type TriageLabel } from "@fitlogr/shared";
 import nativeModule, { type PhotoClassifierNative } from "../../modules/photo-classifier";
+import { prepareLibraryPhoto } from "../photos/library";
 import type { PipelineLabel } from "./pipeline";
 
 export interface PhotoClassifier {
@@ -47,13 +48,23 @@ export function getClassifier(): PhotoClassifier {
     id: "apple-vision",
     available: true,
     async classifyAsset(assetId) {
+      let nativeError = "Classifier failed";
       try {
         const [first] = await withTimeout(native.classifyAssets([assetId], MAX_LABELS, MIN_CONFIDENCE, cpuOnly()));
-        if (!first) return { error: "Classifier returned nothing" };
-        if (first.error) return { error: first.error };
-        return { labels: first.labels ?? [] };
+        if (first && !first.error) return { labels: first.labels ?? [] };
+        nativeError = first?.error ?? "Classifier returned nothing";
       } catch (error) {
-        return { error: error instanceof Error ? error.message : "Classifier failed" };
+        nativeError = error instanceof Error ? error.message : nativeError;
+      }
+      // Photos can hand the classifier nothing for a photo that lives in iCloud. The image library
+      // loads it by another route, and the small copy it writes classifies just as well. That copy
+      // stays on the phone: nothing is sent here.
+      try {
+        const prepared = await prepareLibraryPhoto(assetId);
+        const result = await this.classifyFile(prepared.uri);
+        return "error" in result ? { error: `${nativeError}. ${result.error}` } : result;
+      } catch (error) {
+        return { error: error instanceof Error ? `${nativeError}. ${error.message}` : nativeError };
       }
     },
     async classifyFile(uri) {

@@ -39,18 +39,22 @@ export class OfflineError extends Error {
  * Building the request happens before this is called, so a bug there is not reported as "offline".
  */
 async function request(label: string, url: string, init: RequestInit, bytes?: number): Promise<Response> {
-  const started = Date.now();
   const size = bytes === undefined ? "" : ` (${Math.round(bytes / 1024)} KB)`;
-  let response: Response;
-  try {
-    response = await fetch(url, init);
-  } catch (error) {
-    const reason = describeError(error);
-    debugLog("api", `${label}${size} failed after ${Date.now() - started} ms: ${reason}`);
-    throw new OfflineError(reason);
+  // iOS often drops the first request after the app comes back ("the network connection was lost").
+  // One more try half a second later usually goes through. The server treats a repeated photo as the same photo.
+  for (let attempt = 1; ; attempt += 1) {
+    const started = Date.now();
+    try {
+      const response = await fetch(url, init);
+      debugLog("api", `${label}${size} -> ${response.status} in ${Date.now() - started} ms${attempt > 1 ? " (second try)" : ""}`);
+      return response;
+    } catch (error) {
+      const reason = describeError(error);
+      debugLog("api", `${label}${size} failed after ${Date.now() - started} ms${attempt > 1 ? " (second try)" : ""}: ${reason}`);
+      if (attempt >= 2) throw new OfflineError(reason);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
   }
-  debugLog("api", `${label}${size} -> ${response.status} in ${Date.now() - started} ms`);
-  return response;
 }
 
 export class SessionExpired extends Error {

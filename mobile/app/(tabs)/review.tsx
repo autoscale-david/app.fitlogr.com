@@ -130,7 +130,7 @@ export default function ReviewScreen() {
         lastSyncedAt={store.lastSyncedAt}
         syncing={store.syncing}
         error={store.syncError}
-        onRetry={() => void store.sync(true)}
+        onRetry={() => void store.sync(true, true)}
       />
 
       {!store.ready || !day || !goals ? (
