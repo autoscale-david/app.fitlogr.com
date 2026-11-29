@@ -1,5 +1,5 @@
 {
-  "scene_check": "The image shows an outdoor patio at night with a fire pit burning in the foreground, string lights, patio furniture, and a building in the background. There is no food, beverage, or workout equipment visible.",
+  "scene_check": "An outdoor evening scene featuring a fire pit, string lights, and a building facade.",
   "console_windows": [],
   "portion_notes": null,
   "classification": "ignore",
@@ -8,7 +8,7 @@
   "meal_name": null,
   "suggested_meal_type": null,
   "notes": null,
-  "reason": "The photo depicts an outdoor patio and fire pit scene with no food, beverages, or workout consoles.",
+  "reason": "The photo shows an outdoor environment with a fire pit and no food, beverages, or workout equipment.",
   "burn_kcal": 0,
   "items": []
 }

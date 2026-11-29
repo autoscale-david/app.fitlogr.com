@@ -1,5 +1,5 @@
-import Constants, { ExecutionEnvironment } from "expo-constants";
 import { Platform } from "react-native";
+import { isExpoGo } from "../expoGo";
 import type { HealthSyncRecord } from "@fitlogr/shared";
 import { deviceTimeZone, localDateISO } from "../dates";
 import type { HealthPermissionState, HealthProvider, HealthSyncBatch } from "./types";
@@ -102,7 +102,7 @@ declare const require: (moduleName: string) => unknown;
  */
 export function loadHealthKitModule(): HealthKitApi | null {
   if (Platform.OS !== "ios") return null;
-  if (Constants.executionEnvironment === ExecutionEnvironment.StoreClient) return null;
+  if (isExpoGo()) return null;
   try {
     return require("@kingstinct/react-native-healthkit") as HealthKitApi;
   } catch {

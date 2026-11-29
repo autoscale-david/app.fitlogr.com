@@ -24,6 +24,7 @@ export default function MyDataScreen() {
         error={store.syncError}
         onRetry={() => void store.sync(true, true)}
       />
+      {store.photoScan.active || store.photoScan.message ? <Text style={ui.body}>{store.photoScan.message}</Text> : null}
       <Pressable style={ui.card} onPress={() => router.push("/settings/photos")}>
         <Text style={ui.cardTitle}>Daily log</Text>
         <Text style={ui.body}>Photos, meals, and health for each day.</Text>

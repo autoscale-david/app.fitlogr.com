@@ -192,16 +192,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         healthError = healthError ?? (error instanceof Error ? error.message : "Apple Health sync failed");
       }
       if (recentPhotos) {
+        setPhotoScan({ active: true, message: "Checking the last 7 days, newest first…", access: null });
         try {
           const photos = await runPhotoPipeline(database, {
             calendarDays: 7,
             budgetMs: Number.POSITIVE_INFINITY,
             ask: false,
+            onProgress: (counts) =>
+              setPhotoScan({
+                active: true,
+                message: `${counts.checked} photos checked · ${counts.meals} meals · ${counts.waiting} still waiting`,
+                access: null,
+              }),
           });
-          if (photos.message) setPhotoScan({ active: false, message: photos.message, access: photos.access });
+          setPhotoScan({
+            active: false,
+            message: photos.message || "Last 7 days checked.",
+            access: photos.access,
+          });
         } catch (error) {
           if (error instanceof SessionExpired) throw error;
-          // One failed fetch must not erase the days already classified. The next Sync now resumes.
+          setPhotoScan({
+            active: false,
+            message: "The photo check stopped early. Sync now continues from the photos still waiting.",
+            access: null,
+          });
         }
       }
       setGoals(await readGoals(database));

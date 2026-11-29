@@ -81,6 +81,8 @@ export async function runPhotoPipeline(
   const resumeRaw = await readSetting(db, RESUME_AT_KEY);
   const resumeAtMs = resumeRaw ? Number(resumeRaw) : null;
   const thumbs = new Map<string, string>();
+  const live: PipelineCounts = { checked: 0, lookLikeFood: 0, analysed: 0, waiting: 0, errors: 0, meals: 0 };
+  const report = () => options.onProgress?.({ ...live });
   const result = await runPipeline({
     discovered,
     rows,
@@ -90,9 +92,20 @@ export async function runPhotoPipeline(
     source: "library",
     classifierId: classifier.id,
     policyVersion: CLASSIFIER_POLICY_VERSION,
-    classify: (photo) => classifier.classifyAsset(photo.id),
+    classify: async (photo) => {
+      live.checked += 1;
+      report();
+      return classifier.classifyAsset(photo.id);
+    },
     decide: decideLabels,
-    analyze: async (photo, row) => analyzePhoto(db, photo, row, options.signal, thumbs, options.onMeal),
+    analyze: async (photo, row) => {
+      const outcome = await analyzePhoto(db, photo, row, options.signal, thumbs, options.onMeal);
+      if (outcome.kind === "meal") live.meals += 1;
+      if (outcome.kind === "error") live.errors += 1;
+      live.analysed += outcome.kind === "paused" || outcome.kind === "rate_limited" ? 0 : 1;
+      report();
+      return outcome;
+    },
     toLocalDate: (ms) => localDateISO(new Date(ms)),
   });
   for (const [id, row] of rows) {
