@@ -10,9 +10,9 @@ export interface HistoryWindowCounts {
 export interface DayPhotoSummary {
   checked: number;
   lookLikeFood: number;
-  analysed: number;
+  analyzed: number;
   waiting: number;
-  meals: number;
+  logged: number;
 }
 
 export interface AuditDay {
@@ -233,15 +233,19 @@ export async function summarizeAuditDay(db: SQLiteDatabase, localDate: string): 
   const row = await db.getFirstAsync<{
     checked: number;
     lookLikeFood: number;
-    analysed: number;
+    analyzed: number;
     waiting: number;
-    meals: number;
+    logged: number;
   }>(
     `SELECT COUNT(*) AS checked,
             SUM(CASE WHEN verdict IN ('food', 'workout', 'uncertain') THEN 1 ELSE 0 END) AS lookLikeFood,
-            SUM(CASE WHEN scan_status IN ('meal', 'workout', 'ignore', 'duplicate', 'excluded') THEN 1 ELSE 0 END) AS analysed,
+            SUM(CASE WHEN scan_status IN ('meal', 'workout', 'ignore', 'not_meal', 'none')
+                       OR (ai_at IS NOT NULL AND scan_status NOT IN ('queued', 'pending', 'error', 'not_sent', 'duplicate'))
+                     THEN 1 ELSE 0 END) AS analyzed,
             SUM(CASE WHEN scan_status IN ('queued', 'pending', 'error') THEN 1 ELSE 0 END) AS waiting,
-            SUM(CASE WHEN scan_status = 'meal' THEN 1 ELSE 0 END) AS meals
+            SUM(CASE WHEN scan_status = 'meal'
+                       OR (meal_id IS NOT NULL AND scan_status NOT IN ('excluded', 'duplicate'))
+                     THEN 1 ELSE 0 END) AS logged
      FROM local_media_assets
      WHERE capture_date = ?`,
     localDate,
@@ -249,10 +253,14 @@ export async function summarizeAuditDay(db: SQLiteDatabase, localDate: string): 
   return {
     checked: Number(row?.checked) || 0,
     lookLikeFood: Number(row?.lookLikeFood) || 0,
-    analysed: Number(row?.analysed) || 0,
+    analyzed: Number(row?.analyzed) || 0,
     waiting: Number(row?.waiting) || 0,
-    meals: Number(row?.meals) || 0,
+    logged: Number(row?.logged) || 0,
   };
+}
+
+export function formatDayPhotoSummary(summary: Pick<DayPhotoSummary, "checked" | "analyzed" | "logged">): string {
+  return `${summary.checked} photos - ${summary.analyzed} analyzed - ${summary.logged} logged`;
 }
 
 function parseLabels(raw: string | null): { id: string; confidence: number }[] {

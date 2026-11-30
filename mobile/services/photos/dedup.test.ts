@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { findLocalDuplicate } from "./dedup";
-import { listAuditEntries, summarizeAuditDay } from "../engine/auditQuery";
+import { formatDayPhotoSummary, listAuditEntries, summarizeAuditDay } from "../engine/auditQuery";
 import { saveAuditRow } from "../engine/audit";
 
 function createTestDb() {
@@ -140,18 +140,21 @@ describe("findLocalDuplicate (manual-pick <-> autoscan dedup)", () => {
 });
 
 describe("per-day photo summary & audit enrichment", () => {
-  it("counts only the selected local calendar date, not the 90-day total", async () => {
+  it("counts only the selected local calendar date and formats <N> photos - <A> analyzed - <L> logged", async () => {
     const db = createTestDb();
     db.raw.exec(`
-      INSERT INTO local_media_assets (local_asset_id, capture_date, verdict, scan_status, updated_at) VALUES
-        ('today-1', '2026-11-29', 'food', 'meal', '2026-11-29T20:00:00Z'),
-        ('today-2', '2026-11-29', 'food', 'queued', '2026-11-29T21:00:00Z'),
-        ('today-3', '2026-11-29', 'not_relevant', 'not_sent', '2026-11-29T22:00:00Z'),
-        ('old-1',   '2026-10-05', 'food', 'meal', '2026-10-05T20:00:00Z'),
-        ('old-2',   '2026-09-02', 'food', 'queued', '2026-09-02T20:00:00Z');
+      INSERT INTO local_media_assets (local_asset_id, capture_date, verdict, scan_status, meal_id, updated_at) VALUES
+        ('today-1', '2026-11-29', 'food', 'meal', 'meal-1', '2026-11-29T20:00:00Z'),
+        ('today-2', '2026-11-29', 'food', 'meal', 'meal-2', '2026-11-29T20:30:00Z'),
+        ('today-3', '2026-11-29', 'food', 'ignore', NULL, '2026-11-29T21:00:00Z'),
+        ('today-4', '2026-11-29', 'food', 'duplicate', 'meal-1', '2026-11-29T21:15:00Z'),
+        ('today-5', '2026-11-29', 'not_relevant', 'not_sent', NULL, '2026-11-29T22:00:00Z'),
+        ('old-1',   '2026-10-05', 'food', 'meal', 'meal-old', '2026-10-05T20:00:00Z'),
+        ('old-2',   '2026-09-02', 'food', 'queued', NULL, '2026-09-02T20:00:00Z');
     `);
     const today = await summarizeAuditDay(db as never, "2026-11-29");
-    expect(today).toEqual({ checked: 3, lookLikeFood: 2, analysed: 1, waiting: 1, meals: 1 });
+    expect(today).toEqual({ checked: 5, lookLikeFood: 4, analyzed: 3, waiting: 0, logged: 2 });
+    expect(formatDayPhotoSummary(today)).toBe("5 photos - 3 analyzed - 2 logged");
   });
 
   it("persists ai_at in saveAuditRow and enriches listAuditEntries with linked meal macros", async () => {

@@ -7,7 +7,8 @@ import { localCaptureFromExif } from "@fitlogr/shared";
 import { MealPhotoConsent } from "./MealPhotoConsent";
 import { openFitlogrDatabase } from "../services/db";
 import { localDateISO } from "../services/dates";
-import { summarizeAuditDay, type DayPhotoSummary } from "../services/engine/auditQuery";
+import { isDebugUserEmail } from "../services/debugUsers";
+import { formatDayPhotoSummary, summarizeAuditDay, type DayPhotoSummary } from "../services/engine/auditQuery";
 import { isExpoGo } from "../services/expoGo";
 import { useStore } from "../services/store";
 import { colors } from "../theme";
@@ -92,10 +93,8 @@ export function MealPhotoPicker({ selectedDate = localDateISO(), onManual }: { s
     }
   }
 
-  const dayLine =
-    daySummary && daySummary.checked > 0
-      ? `${daySummary.checked} ${daySummary.checked === 1 ? "photo" : "photos"} checked · ${daySummary.lookLikeFood} look like food · ${daySummary.analysed} analysed · ${daySummary.waiting} waiting`
-      : null;
+  const dayLine = daySummary && daySummary.checked > 0 ? formatDayPhotoSummary(daySummary) : null;
+  const showDebugLink = store.mode === "account" && isDebugUserEmail(store.account?.email);
 
   return (
     <View style={styles.wrap}>
@@ -141,6 +140,17 @@ export function MealPhotoPicker({ selectedDate = localDateISO(), onManual }: { s
         <Text style={styles.note}>{note}</Text>
       ) : !busy && !store.photoScan.active && dayLine && !accessPrompt ? (
         <Text style={styles.note}>{dayLine}</Text>
+      ) : null}
+      {showDebugLink ? (
+        <Pressable
+          style={styles.debugLink}
+          onPress={() => router.push("/settings/debug")}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="View debug log"
+        >
+          <Text style={styles.debugLinkText}>View debug log</Text>
+        </Pressable>
       ) : null}
       <MealPhotoConsent
         visible={consentOpen}
@@ -240,4 +250,6 @@ const styles = StyleSheet.create({
   scanText: { color: colors.muted, fontWeight: "700", fontSize: 14 },
   busyRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, marginTop: 8 },
   note: { color: colors.muted, textAlign: "center", marginTop: 8, fontSize: 13, lineHeight: 18 },
+  debugLink: { alignSelf: "center", marginTop: 8 },
+  debugLinkText: { color: colors.faint, fontSize: 12, fontWeight: "600" },
 });
