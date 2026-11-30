@@ -7,6 +7,14 @@ export interface HistoryWindowCounts {
   meals: number;
 }
 
+export interface DayPhotoSummary {
+  checked: number;
+  lookLikeFood: number;
+  analysed: number;
+  waiting: number;
+  meals: number;
+}
+
 export interface AuditDay {
   date: string;
   photos: number;
@@ -149,11 +157,11 @@ export async function dayHealth(db: SQLiteDatabase, date: string): Promise<DayHe
 export async function listAuditEntries(db: SQLiteDatabase, date: string, filter: AuditFilter): Promise<AuditEntry[]> {
   const where =
     filter === "meals"
-      ? "AND scan_status = 'meal'"
+      ? "AND a.scan_status = 'meal'"
       : filter === "sent"
-        ? "AND scan_status NOT IN ('not_sent', 'screenshot') AND IFNULL(verdict, '') NOT IN ('screenshot', 'unreadable', 'not_relevant')"
+        ? "AND a.scan_status NOT IN ('not_sent', 'screenshot') AND IFNULL(a.verdict, '') NOT IN ('screenshot', 'unreadable', 'not_relevant')"
         : filter === "kept"
-          ? "AND (scan_status = 'not_sent' OR verdict IN ('not_relevant', 'screenshot', 'unreadable'))"
+          ? "AND (a.scan_status = 'not_sent' OR a.verdict IN ('not_relevant', 'screenshot', 'unreadable'))"
           : "";
   const rows = await db.getAllAsync<{
     local_asset_id: string;
@@ -171,31 +179,80 @@ export async function listAuditEntries(db: SQLiteDatabase, date: string, filter:
     last_error: string | null;
     classified_at: string | null;
     ai_at: string | null;
+    meal_name: string | null;
+    meal_kcal: number | null;
+    meal_protein_g: number | null;
+    meal_carbs_g: number | null;
+    meal_fat_g: number | null;
   }>(
-    `SELECT local_asset_id, captured_at, capture_date, verdict, labels_json, scan_status, ai_classification,
-            ai_confidence, ai_estimate_json, remote_photo_id, meal_id, thumb_uri, last_error, classified_at, ai_at
-     FROM local_media_assets
-     WHERE capture_date = ? ${where}
-     ORDER BY captured_at DESC`,
+    `SELECT a.local_asset_id, a.captured_at, a.capture_date, a.verdict, a.labels_json, a.scan_status,
+            a.ai_classification, a.ai_confidence, a.ai_estimate_json, a.remote_photo_id, a.meal_id,
+            a.thumb_uri, a.last_error, a.classified_at, a.ai_at,
+            m.name AS meal_name, m.calories_kcal AS meal_kcal, m.protein_g AS meal_protein_g,
+            m.carbs_g AS meal_carbs_g, m.fat_g AS meal_fat_g
+     FROM local_media_assets a
+     LEFT JOIN meals m ON m.id = a.meal_id
+     WHERE a.capture_date = ? ${where}
+     ORDER BY a.captured_at DESC`,
     date,
   );
-  return rows.map((row) => ({
-    id: row.local_asset_id,
-    capturedAt: row.captured_at,
-    captureDate: row.capture_date,
-    verdict: row.verdict,
-    labels: parseLabels(row.labels_json),
-    aiState: row.scan_status,
-    classification: row.ai_classification,
-    confidence: row.ai_confidence,
-    estimate: parseEstimate(row.ai_estimate_json),
-    remotePhotoId: row.remote_photo_id,
-    mealId: row.meal_id,
-    thumbUri: row.thumb_uri,
-    error: row.last_error,
-    classifiedAt: row.classified_at,
-    aiAt: row.ai_at,
-  }));
+  return rows.map((row) => {
+    const parsedEstimate = parseEstimate(row.ai_estimate_json);
+    const estimate: AuditEntry["estimate"] =
+      parsedEstimate || row.meal_name != null || row.meal_kcal != null
+        ? {
+            ...parsedEstimate,
+            name: parsedEstimate?.name ?? row.meal_name ?? undefined,
+            kcal: parsedEstimate?.kcal ?? row.meal_kcal ?? undefined,
+            protein_g: parsedEstimate?.protein_g ?? row.meal_protein_g ?? undefined,
+            carbs_g: parsedEstimate?.carbs_g ?? row.meal_carbs_g ?? undefined,
+            fat_g: parsedEstimate?.fat_g ?? row.meal_fat_g ?? undefined,
+          }
+        : null;
+    return {
+      id: row.local_asset_id,
+      capturedAt: row.captured_at,
+      captureDate: row.capture_date,
+      verdict: row.verdict,
+      labels: parseLabels(row.labels_json),
+      aiState: row.scan_status,
+      classification: row.ai_classification,
+      confidence: row.ai_confidence,
+      estimate,
+      remotePhotoId: row.remote_photo_id,
+      mealId: row.meal_id,
+      thumbUri: row.thumb_uri,
+      error: row.last_error,
+      classifiedAt: row.classified_at,
+      aiAt: row.ai_at,
+    };
+  });
+}
+
+export async function summarizeAuditDay(db: SQLiteDatabase, localDate: string): Promise<DayPhotoSummary> {
+  const row = await db.getFirstAsync<{
+    checked: number;
+    lookLikeFood: number;
+    analysed: number;
+    waiting: number;
+    meals: number;
+  }>(
+    `SELECT COUNT(*) AS checked,
+            SUM(CASE WHEN verdict IN ('food', 'workout', 'uncertain') THEN 1 ELSE 0 END) AS lookLikeFood,
+            SUM(CASE WHEN scan_status IN ('meal', 'workout', 'ignore', 'duplicate', 'excluded') THEN 1 ELSE 0 END) AS analysed,
+            SUM(CASE WHEN scan_status IN ('queued', 'pending', 'error') THEN 1 ELSE 0 END) AS waiting,
+            SUM(CASE WHEN scan_status = 'meal' THEN 1 ELSE 0 END) AS meals
+     FROM local_media_assets
+     WHERE capture_date = ?`,
+    localDate,
+  );
+  return {
+    checked: Number(row?.checked) || 0,
+    lookLikeFood: Number(row?.lookLikeFood) || 0,
+    analysed: Number(row?.analysed) || 0,
+    waiting: Number(row?.waiting) || 0,
+    meals: Number(row?.meals) || 0,
+  };
 }
 
 function parseLabels(raw: string | null): { id: string; confidence: number }[] {

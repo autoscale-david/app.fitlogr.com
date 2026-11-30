@@ -14,6 +14,7 @@ import {
 } from "@fitlogr/shared";
 import { LB_PER_KG } from "../theme";
 import { addDays, atLocalTime, calendarDay, localDateISO } from "./dates";
+import { ensureDebugLogTable } from "./engine/debugLog";
 
 let openingDatabase: Promise<SQLiteDatabase> | null = null;
 
@@ -234,14 +235,8 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
     await addColumn(db, statement);
   }
   await db.execAsync("CREATE INDEX IF NOT EXISTS idx_local_media_capture_date ON local_media_assets(capture_date)");
+  await ensureDebugLogTable(db);
   await db.execAsync(`
-    CREATE TABLE IF NOT EXISTS debug_log (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      at TEXT NOT NULL,
-      area TEXT NOT NULL,
-      message TEXT NOT NULL,
-      detail_json TEXT
-    );
     CREATE TABLE IF NOT EXISTS pass_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ran_at TEXT NOT NULL,
@@ -251,6 +246,34 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
       error TEXT
     );
   `);
+  await ensureTableColumns(db, "pass_log", [
+    ["ran_at", "TEXT NOT NULL DEFAULT ''"],
+    ["reason", "TEXT NOT NULL DEFAULT 'scan'"],
+    ["duration_ms", "INTEGER NOT NULL DEFAULT 0"],
+    ["counts_json", "TEXT"],
+    ["error", "TEXT"],
+  ]);
+  await ensureTableColumns(db, "daily_activity", [
+    ["active_kcal", "REAL"],
+    ["resting_kcal", "REAL"],
+    ["steps", "INTEGER"],
+    ["avg_hr", "REAL"],
+    ["min_hr", "REAL"],
+    ["max_hr", "REAL"],
+    ["resting_hr", "REAL"],
+  ]);
+  await ensureTableColumns(db, "sync_outbox", [
+    ["retry_count", "INTEGER NOT NULL DEFAULT 0"],
+    ["next_retry_at", "TEXT"],
+  ]);
+  // Heal any photo row previously mislabeled `excluded` by duplicate/already-checked skips while still linked to a logged meal.
+  await db.runAsync(
+    `UPDATE local_media_assets
+     SET scan_status = 'meal'
+     WHERE scan_status = 'excluded'
+       AND meal_id IS NOT NULL
+       AND EXISTS (SELECT 1 FROM meals WHERE meals.id = local_media_assets.meal_id)`,
+  );
   const seeded = await db.getFirstAsync<{ value: string }>(
     "SELECT value FROM settings WHERE key = ?",
     "seeded",
@@ -821,5 +844,18 @@ async function addColumn(db: SQLiteDatabase, sql: string): Promise<void> {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (!/duplicate column/i.test(message)) throw error;
+  }
+}
+
+async function ensureTableColumns(
+  db: SQLiteDatabase,
+  table: string,
+  columns: readonly (readonly [string, string])[],
+): Promise<void> {
+  const existing = new Set((await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`)).map((col) => col.name));
+  for (const [name, definition] of columns) {
+    if (!existing.has(name)) {
+      await addColumn(db, `ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+    }
   }
 }

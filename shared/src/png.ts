@@ -105,25 +105,179 @@ function paeth(left: number, up: number, upLeft: number): number {
 }
 
 async function inflateZlib(data: Uint8Array): Promise<Uint8Array> {
-  if (typeof DecompressionStream !== "function") throw new Error("PNG inflate is unavailable");
-  const stream = new DecompressionStream("deflate");
-  const writer = stream.writable.getWriter();
-  const copy = new Uint8Array(data.byteLength);
-  copy.set(data);
-  await writer.write(copy);
-  await writer.close();
-  const reader = stream.readable.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      total += value.length;
+  if (typeof DecompressionStream === "function") {
+    const stream = new DecompressionStream("deflate");
+    const writer = stream.writable.getWriter();
+    const copy = new Uint8Array(data.byteLength);
+    copy.set(data);
+    await writer.write(copy);
+    await writer.close();
+    const reader = stream.readable.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        total += value.length;
+      }
+    }
+    return concat(chunks, total);
+  }
+  return inflateZlibPure(data);
+}
+
+/** Pure-JS RFC 1950/1951 zlib inflate so 9x8 PNG dHash works on Hermes (where DecompressionStream is absent). */
+export function inflateZlibPure(data: Uint8Array): Uint8Array {
+  if (data.length < 6) throw new Error("Truncated zlib stream");
+  const cmf = data[0]!;
+  const flg = data[1]!;
+  if ((cmf & 0x0f) !== 8 || ((cmf << 8) + flg) % 31 !== 0) throw new Error("Invalid zlib header");
+  let pos = 2;
+  if (flg & 0x20) pos += 4;
+  return inflateRaw(data, pos);
+}
+
+interface HuffmanTable {
+  maxBits: number;
+  codes: Map<number, number>;
+}
+
+const LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const LEN_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+const DIST_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+function buildHuffman(lengths: number[]): HuffmanTable {
+  let maxBits = 0;
+  for (const len of lengths) if (len > maxBits) maxBits = len;
+  const counts = new Uint32Array(maxBits + 1);
+  for (const len of lengths) if (len > 0) counts[len] = (counts[len] ?? 0) + 1;
+  const nextCode = new Uint32Array(maxBits + 1);
+  let code = 0;
+  for (let bits = 1; bits <= maxBits; bits += 1) {
+    code = (code + (counts[bits - 1] ?? 0)) << 1;
+    nextCode[bits] = code;
+  }
+  const codes = new Map<number, number>();
+  for (let sym = 0; sym < lengths.length; sym += 1) {
+    const len = lengths[sym] ?? 0;
+    if (len > 0) {
+      const assigned = nextCode[len]!;
+      nextCode[len] = assigned + 1;
+      codes.set((len << 16) | assigned, sym);
     }
   }
-  return concat(chunks, total);
+  return { maxBits, codes };
+}
+
+const FIXED_LIT = (() => {
+  const lens: number[] = [];
+  for (let i = 0; i <= 143; i += 1) lens.push(8);
+  for (let i = 144; i <= 255; i += 1) lens.push(9);
+  for (let i = 256; i <= 279; i += 1) lens.push(7);
+  for (let i = 280; i <= 287; i += 1) lens.push(8);
+  return buildHuffman(lens);
+})();
+
+const FIXED_DIST = buildHuffman(new Array<number>(32).fill(5));
+
+function inflateRaw(data: Uint8Array, startOffset: number): Uint8Array {
+  let bytePos = startOffset;
+  let bitBuf = 0;
+  let bitCount = 0;
+  const out: number[] = [];
+
+  const readBits = (n: number): number => {
+    while (bitCount < n) {
+      if (bytePos >= data.length) throw new Error("Unexpected end of deflate stream");
+      bitBuf |= data[bytePos++]! << bitCount;
+      bitCount += 8;
+    }
+    const val = bitBuf & ((1 << n) - 1);
+    bitBuf >>>= n;
+    bitCount -= n;
+    return val;
+  };
+
+  const decodeSym = (table: HuffmanTable): number => {
+    let code = 0;
+    for (let bits = 1; bits <= table.maxBits; bits += 1) {
+      code = (code << 1) | readBits(1);
+      const sym = table.codes.get((bits << 16) | code);
+      if (sym !== undefined) return sym;
+    }
+    throw new Error("Invalid Huffman code");
+  };
+
+  let finalBlock = 0;
+  while (!finalBlock) {
+    finalBlock = readBits(1);
+    const type = readBits(2);
+    if (type === 0) {
+      bitBuf = 0;
+      bitCount = 0;
+      if (bytePos + 4 > data.length) throw new Error("Truncated stored block");
+      const len = data[bytePos]! | (data[bytePos + 1]! << 8);
+      const nlen = data[bytePos + 2]! | (data[bytePos + 3]! << 8);
+      bytePos += 4;
+      if ((len ^ 0xffff) !== nlen) throw new Error("Corrupt stored block length");
+      if (bytePos + len > data.length) throw new Error("Truncated stored block payload");
+      for (let i = 0; i < len; i += 1) out.push(data[bytePos++]!);
+    } else if (type === 1 || type === 2) {
+      let litTable = FIXED_LIT;
+      let distTable = FIXED_DIST;
+      if (type === 2) {
+        const hlit = readBits(5) + 257;
+        const hdist = readBits(5) + 1;
+        const hclen = readBits(4) + 4;
+        const clLengths = new Array<number>(19).fill(0);
+        for (let i = 0; i < hclen; i += 1) clLengths[CL_ORDER[i]!] = readBits(3);
+        const clTable = buildHuffman(clLengths);
+        const allLengths: number[] = [];
+        while (allLengths.length < hlit + hdist) {
+          const sym = decodeSym(clTable);
+          if (sym < 16) {
+            allLengths.push(sym);
+          } else if (sym === 16) {
+            const repeat = readBits(2) + 3;
+            const prev = allLengths[allLengths.length - 1] ?? 0;
+            for (let i = 0; i < repeat; i += 1) allLengths.push(prev);
+          } else if (sym === 17) {
+            const repeat = readBits(3) + 3;
+            for (let i = 0; i < repeat; i += 1) allLengths.push(0);
+          } else if (sym === 18) {
+            const repeat = readBits(7) + 11;
+            for (let i = 0; i < repeat; i += 1) allLengths.push(0);
+          }
+        }
+        litTable = buildHuffman(allLengths.slice(0, hlit));
+        distTable = buildHuffman(allLengths.slice(hlit, hlit + hdist));
+      }
+      for (;;) {
+        const sym = decodeSym(litTable);
+        if (sym < 256) {
+          out.push(sym);
+        } else if (sym === 256) {
+          break;
+        } else {
+          const lenIdx = sym - 257;
+          const length = LEN_BASE[lenIdx]! + readBits(LEN_EXTRA[lenIdx]!);
+          const distIdx = decodeSym(distTable);
+          const distance = DIST_BASE[distIdx]! + readBits(DIST_EXTRA[distIdx]!);
+          if (distance > out.length) throw new Error("Invalid deflate back-reference");
+          for (let i = 0; i < length; i += 1) {
+            out.push(out[out.length - distance]!);
+          }
+        }
+      }
+    } else {
+      throw new Error("Invalid deflate block type");
+    }
+  }
+  return new Uint8Array(out);
 }
 
 function concat(chunks: Uint8Array[], knownLength?: number): Uint8Array {

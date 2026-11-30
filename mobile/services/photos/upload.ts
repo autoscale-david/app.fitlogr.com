@@ -8,12 +8,24 @@ import {
 } from "@fitlogr/shared";
 import { ApiError, OfflineError, SessionExpired, api } from "../api";
 import { debugLog } from "../engine/debugLog";
+import { findLocalDuplicate } from "./dedup";
 import { errorText } from "./multipart";
 import { deviceTimeZone, localDateISO } from "../dates";
 import { readSetting, writeServerMeal, writeSetting, type MealItemRecord } from "../db";
 import type { PreparedMealImage } from "./prepare";
 
 export type ImportKind = "meal" | "not_meal" | "duplicate" | "skipped" | "offline" | "rate_limited" | "consent" | "error";
+
+export interface StoredPhotoEstimate {
+  name?: string;
+  kcal?: number;
+  protein_g?: number;
+  carbs_g?: number;
+  fat_g?: number;
+  items?: { name: string; kcal: number }[];
+  reason?: string;
+  confidence?: number;
+}
 
 export interface ImportResult {
   kind: ImportKind;
@@ -26,7 +38,7 @@ export interface ImportResult {
   kcal?: number;
   classification?: "meal" | "workout" | "ignore" | null;
   confidence?: number | null;
-  estimate?: unknown;
+  estimate?: StoredPhotoEstimate | null;
 }
 
 /** Photos being sent right now, so two scans running at once never upload the same photo twice. */
@@ -60,9 +72,42 @@ export async function importPreparedPhoto(
     return { kind: "consent", message: "Agree to photo analysis before sending a meal photo." };
   }
   const assetId = input.assetId ?? image.sha256;
-  // A deliberate pick overrides an earlier "not a meal" mark for this file.
-  if (!input.forceMeal && (await alreadyChecked(db, assetId))) {
-    return { kind: "skipped", message: "That photo was already checked." };
+  if (inFlight.has(assetId)) {
+    return { kind: "duplicate", message: "That photo is already being checked." };
+  }
+
+  const localMatch = await findLocalDuplicate(db, {
+    assetId,
+    sha256: image.sha256,
+    dhash: image.dhash,
+    capturedAt: input.capturedAt,
+    localDate: input.localDate,
+    forceMeal: input.forceMeal,
+  });
+  if (localMatch) {
+    if (!localMatch.preserveExistingRow) {
+      const status = localMatch.kind === "duplicate" ? "duplicate" : localMatch.kind === "skipped" ? "excluded" : "ignore";
+      await remember(db, {
+        assetId,
+        image,
+        capturedAt: input.capturedAt,
+        localDate: input.localDate,
+        status,
+        photoId: localMatch.remotePhotoId,
+        mealId: localMatch.mealId,
+      });
+    }
+    await debugLog(db, {
+      area: "photo",
+      message: `Skipped local duplicate (${localMatch.reason}) for ${input.localDate}`,
+      detail: { assetId, reason: localMatch.reason, mealId: localMatch.mealId, remotePhotoId: localMatch.remotePhotoId },
+    });
+    return {
+      kind: localMatch.kind,
+      message: localMatch.message,
+      mealId: localMatch.mealId,
+      remotePhotoId: localMatch.remotePhotoId,
+    };
   }
 
   inFlight.add(assetId);
@@ -70,7 +115,7 @@ export async function importPreparedPhoto(
     await debugLog(db, {
       area: "photo",
       message: `Sending ${input.source} photo for ${input.localDate}${input.forceMeal ? " (chosen in the app)" : ""}`,
-      detail: { assetId, capturedAt: input.capturedAt, bytes: image.bytes.byteLength },
+      detail: { assetId, capturedAt: input.capturedAt, bytes: image.bytes.byteLength, hasDhash: Boolean(image.dhash) },
     });
     const hashes = await api.send<CheckHashesResponse>("POST", "/photos/check-hashes", {
       items: [
@@ -83,13 +128,47 @@ export async function importPreparedPhoto(
     });
     const match = hashes.results[0];
     if (match && match.status !== "new" && !explicitPickReopens(match.status, input.forceMeal === true)) {
-      await remember(db, assetId, image, input.capturedAt, match.status, match.photo_id);
-      if (match.status === "excluded" || match.status === "non_meal") {
-        return { kind: "skipped", message: "That photo was already skipped." };
+      if (match.status === "excluded") {
+        await remember(db, {
+          assetId,
+          image,
+          capturedAt: input.capturedAt,
+          localDate: input.localDate,
+          status: "excluded",
+          photoId: match.photo_id,
+          mealId: null,
+        });
+        return { kind: "skipped", message: "That photo was marked not a meal.", remotePhotoId: match.photo_id, mealId: null };
       }
-      // The meal may exist only on the server. Ask analyze to return it so it can be written here.
+      if (match.status === "non_meal") {
+        await remember(db, {
+          assetId,
+          image,
+          capturedAt: input.capturedAt,
+          localDate: input.localDate,
+          status: "ignore",
+          photoId: match.photo_id,
+          mealId: null,
+        });
+        return { kind: "not_meal", message: "That doesn't look like a meal, so it wasn't added.", remotePhotoId: match.photo_id, mealId: null };
+      }
+      await remember(db, {
+        assetId,
+        image,
+        capturedAt: input.capturedAt,
+        localDate: input.localDate,
+        status: "duplicate",
+        photoId: match.photo_id,
+        mealId: match.meal_id,
+      });
+      // The meal may exist only on the server. When forceMeal is true, ask analyze to return it so it can be written here.
       if (!input.forceMeal) {
-        return { kind: "duplicate", message: "That meal photo is already logged." };
+        return {
+          kind: "duplicate",
+          message: "That meal photo is already logged.",
+          remotePhotoId: match.photo_id,
+          mealId: match.meal_id,
+        };
       }
     }
 
@@ -128,20 +207,39 @@ export async function importPreparedPhoto(
         items: analyzed.meal.items.filter((item) => !item.deleted_at).map(toLocalItem),
       });
     }
-    await remember(db, assetId, image, input.capturedAt, analyzed.classification ?? analyzed.outcome, analyzed.photo.id);
+    const storedEstimate = buildStoredEstimate(analyzed);
+    const storedStatus =
+      analyzed.outcome === "duplicate"
+        ? "duplicate"
+        : analyzed.outcome === "meal"
+          ? "meal"
+          : analyzed.classification ?? "ignore";
+    await remember(db, {
+      assetId,
+      image,
+      capturedAt: input.capturedAt,
+      localDate: input.localDate,
+      status: storedStatus,
+      photoId: analyzed.photo.id,
+      mealId: analyzed.meal?.id ?? null,
+      classification: analyzed.classification ?? (analyzed.meal ? "meal" : null),
+      confidence: analyzed.estimate?.confidence ?? null,
+      estimate: storedEstimate,
+      aiAt: new Date().toISOString(),
+    });
     const shared = {
       remotePhotoId: analyzed.photo.id,
       mealId: analyzed.meal?.id ?? null,
       name: analyzed.meal?.name ?? analyzed.estimate?.items[0]?.name,
-      kcal: analyzed.estimate?.kcal ?? analyzed.meal?.calories_kcal,
-      classification: analyzed.classification ?? null,
+      kcal: analyzed.meal?.calories_kcal ?? analyzed.estimate?.kcal,
+      classification: analyzed.classification ?? (analyzed.meal ? ("meal" as const) : null),
       confidence: analyzed.estimate?.confidence ?? null,
-      estimate: analyzed.estimate ?? null,
+      estimate: storedEstimate,
     };
     await debugLog(db, {
       area: "analysis",
       message: analyzed.meal
-        ? `Meal on ${analyzed.meal.local_date}: ${analyzed.meal.name}`
+        ? `Meal on ${analyzed.meal.local_date}: ${analyzed.meal.name} (${Math.round(analyzed.meal.calories_kcal)} kcal)`
         : `No meal. outcome ${analyzed.outcome}, classification ${analyzed.classification ?? "none"}`,
       detail: { assetId, outcome: analyzed.outcome, classification: analyzed.classification, mealId: analyzed.meal?.id ?? null },
     });
@@ -153,7 +251,15 @@ export async function importPreparedPhoto(
     return { kind: "meal", message: analyzed.meal ? `Logged ${analyzed.meal.name}.` : "Meal photo analyzed.", ...shared };
   } catch (error) {
     if (error instanceof OfflineError) {
-      await remember(db, assetId, image, input.capturedAt, "pending", null);
+      await remember(db, {
+        assetId,
+        image,
+        capturedAt: input.capturedAt,
+        localDate: input.localDate,
+        status: "pending",
+        photoId: null,
+        mealId: null,
+      });
       await debugLog(db, {
         area: "photo",
         message: "Called offline after a retry. The photo stays pending.",
@@ -171,7 +277,15 @@ export async function importPreparedPhoto(
       await writeSetting(db, "ai_photo_consent_pending", "1");
       return { kind: "consent", message: "Agree to photo analysis before sending a meal photo." };
     }
-    await remember(db, assetId, image, input.capturedAt, "error", null);
+    await remember(db, {
+      assetId,
+      image,
+      capturedAt: input.capturedAt,
+      localDate: input.localDate,
+      status: "error",
+      photoId: null,
+      mealId: null,
+    });
     const message = error instanceof ApiError ? error.message : `The photo could not be sent. ${errorText(error)}`;
     await debugLog(db, {
       area: "analysis",
@@ -182,6 +296,25 @@ export async function importPreparedPhoto(
   } finally {
     inFlight.delete(assetId);
   }
+}
+
+function buildStoredEstimate(analyzed: AnalyzePhotoResponse): StoredPhotoEstimate | null {
+  const meal = analyzed.meal;
+  const est = analyzed.estimate;
+  if (!meal && !est) return null;
+  const mealItems = meal?.items
+    .filter((item) => !item.deleted_at)
+    .map((item) => ({ name: item.name, kcal: item.calories_kcal }));
+  return {
+    name: meal?.name,
+    kcal: meal?.calories_kcal ?? est?.kcal,
+    protein_g: meal?.protein_g,
+    carbs_g: meal?.carbs_g,
+    fat_g: meal?.fat_g,
+    items: mealItems && mealItems.length > 0 ? mealItems : est?.items,
+    reason: est?.reason,
+    confidence: est?.confidence,
+  };
 }
 
 /** "fitlogr can analyze more photos in about 4 minutes." / "...in about 3 hours." */
@@ -197,32 +330,56 @@ export function capturedToday(date = new Date()): { capturedAt: string; localDat
 
 async function remember(
   db: SQLiteDatabase,
-  assetId: string,
-  image: PreparedMealImage,
-  capturedAt: string,
-  status: string,
-  photoId: string | null,
+  input: {
+    assetId: string;
+    image: PreparedMealImage;
+    capturedAt: string;
+    localDate: string;
+    status: string;
+    photoId: string | null;
+    mealId: string | null;
+    classification?: string | null;
+    confidence?: number | null;
+    estimate?: StoredPhotoEstimate | null;
+    aiAt?: string | null;
+  },
 ): Promise<void> {
+  const now = new Date().toISOString();
   await db.runAsync(
     `INSERT INTO local_media_assets (
-       local_asset_id, uri, content_sha256, perceptual_hash, captured_at, scan_status, remote_photo_id, google_pending, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+       local_asset_id, uri, content_sha256, perceptual_hash, captured_at, capture_date, scan_status,
+       remote_photo_id, meal_id, ai_classification, ai_confidence, ai_estimate_json, ai_at,
+       google_pending, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
      ON CONFLICT(local_asset_id) DO UPDATE SET
        uri = excluded.uri,
        content_sha256 = excluded.content_sha256,
-       perceptual_hash = excluded.perceptual_hash,
+       perceptual_hash = COALESCE(excluded.perceptual_hash, local_media_assets.perceptual_hash),
+       captured_at = COALESCE(excluded.captured_at, local_media_assets.captured_at),
+       capture_date = COALESCE(excluded.capture_date, local_media_assets.capture_date),
        scan_status = excluded.scan_status,
        remote_photo_id = COALESCE(excluded.remote_photo_id, local_media_assets.remote_photo_id),
+       meal_id = COALESCE(excluded.meal_id, local_media_assets.meal_id),
+       ai_classification = COALESCE(excluded.ai_classification, local_media_assets.ai_classification),
+       ai_confidence = COALESCE(excluded.ai_confidence, local_media_assets.ai_confidence),
+       ai_estimate_json = COALESCE(excluded.ai_estimate_json, local_media_assets.ai_estimate_json),
+       ai_at = COALESCE(excluded.ai_at, local_media_assets.ai_at),
        google_pending = 0,
        updated_at = excluded.updated_at`,
-    assetId,
-    image.uri,
-    image.sha256,
-    image.dhash,
-    capturedAt,
-    status,
-    photoId,
-    new Date().toISOString(),
+    input.assetId,
+    input.image.uri,
+    input.image.sha256,
+    input.image.dhash,
+    input.capturedAt,
+    input.localDate,
+    input.status,
+    input.photoId,
+    input.mealId,
+    input.classification ?? null,
+    input.confidence ?? null,
+    input.estimate ? JSON.stringify(input.estimate) : null,
+    input.aiAt ?? null,
+    now,
   );
 }
 

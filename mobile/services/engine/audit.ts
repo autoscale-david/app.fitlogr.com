@@ -45,12 +45,14 @@ export async function loadAuditMap(db: SQLiteDatabase, ids: string[]): Promise<M
 
 export async function saveAuditRow(db: SQLiteDatabase, row: PipelineRow, thumbUri?: string | null): Promise<void> {
   const now = new Date().toISOString();
+  const analyzedStates = new Set(["meal", "workout", "ignore", "duplicate", "error"]);
+  const aiAt = analyzedStates.has(row.aiState) ? now : null;
   await db.runAsync(
     `INSERT INTO local_media_assets (
        local_asset_id, captured_at, capture_date, photo_source, scan_status, verdict, labels_json,
        classifier_id, policy_version, classified_at, ai_classification, ai_confidence, ai_estimate_json,
-       remote_photo_id, meal_id, last_error, thumb_uri, google_pending, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+       ai_at, remote_photo_id, meal_id, last_error, thumb_uri, google_pending, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
      ON CONFLICT(local_asset_id) DO UPDATE SET
        captured_at = excluded.captured_at,
        capture_date = excluded.capture_date,
@@ -61,9 +63,10 @@ export async function saveAuditRow(db: SQLiteDatabase, row: PipelineRow, thumbUr
        classifier_id = excluded.classifier_id,
        policy_version = excluded.policy_version,
        classified_at = excluded.classified_at,
-       ai_classification = excluded.ai_classification,
-       ai_confidence = excluded.ai_confidence,
-       ai_estimate_json = excluded.ai_estimate_json,
+       ai_classification = COALESCE(excluded.ai_classification, local_media_assets.ai_classification),
+       ai_confidence = COALESCE(excluded.ai_confidence, local_media_assets.ai_confidence),
+       ai_estimate_json = COALESCE(excluded.ai_estimate_json, local_media_assets.ai_estimate_json),
+       ai_at = COALESCE(excluded.ai_at, local_media_assets.ai_at),
        remote_photo_id = COALESCE(excluded.remote_photo_id, local_media_assets.remote_photo_id),
        meal_id = COALESCE(excluded.meal_id, local_media_assets.meal_id),
        last_error = excluded.last_error,
@@ -82,6 +85,7 @@ export async function saveAuditRow(db: SQLiteDatabase, row: PipelineRow, thumbUr
     row.classification,
     row.confidence,
     row.estimate === null || row.estimate === undefined ? null : JSON.stringify(row.estimate),
+    aiAt,
     row.remotePhotoId,
     row.mealId,
     row.error,

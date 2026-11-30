@@ -283,7 +283,7 @@ export default function LogScreen() {
             </View>
             {day.steps != null || day.heartRateBpm != null ? (
               <Text style={styles.calorieSub}>
-                {day.steps != null ? `${day.steps.toLocaleString()} steps` : ""}
+                {day.steps != null ? `${Math.round(day.steps).toLocaleString()} steps` : ""}
                 {day.steps != null && day.heartRateBpm != null ? " · " : ""}
                 {day.heartRateBpm != null ? `${Math.round(day.heartRateBpm)} bpm` : ""}
               </Text>
@@ -317,7 +317,10 @@ export default function LogScreen() {
               ),
             )
           )}
-          <MealPhotoPicker onManual={() => router.push({ pathname: "/meal/[id]", params: { id: "new", date: selected } })} />
+          <MealPhotoPicker
+            selectedDate={selected}
+            onManual={() => router.push({ pathname: "/meal/[id]", params: { id: "new", date: selected } })}
+          />
         </>
       )}
       {goals ? (

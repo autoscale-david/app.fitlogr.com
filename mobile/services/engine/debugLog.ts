@@ -17,9 +17,71 @@ CREATE TABLE IF NOT EXISTS debug_log (
   detail_json TEXT
 )`;
 
+const EXPECTED_COLS = new Set(["id", "at", "area", "message", "detail_json"]);
+
 const memoryBuffer: DebugEntry[] = [];
 const listeners = new Set<() => void>();
 let lastWriteError: string | null = null;
+
+interface PragmaColumn {
+  name: string;
+  notnull: number;
+  dflt_value: string | null;
+  pk: number;
+}
+
+/**
+ * Ensures `debug_log` has `(id, at, area, message, detail_json)`.
+ * Upgrades legacy installs (such as `a4c80c4`, which had `tag TEXT NOT NULL` and no `area`/`detail_json`)
+ * cleanly while preserving existing rows.
+ */
+export async function ensureDebugLogTable(db: SQLiteDatabase): Promise<void> {
+  await db.execAsync(CREATE_DEBUG_LOG_SQL);
+  const columns = await db.getAllAsync<PragmaColumn>("PRAGMA table_info(debug_log)");
+  if (columns.length === 0) return;
+  const names = new Set(columns.map((col) => col.name));
+  const hasIncompatibleNotNull = columns.some(
+    (col) => !EXPECTED_COLS.has(col.name) && col.pk === 0 && col.notnull === 1 && col.dflt_value == null,
+  );
+  if (hasIncompatibleNotNull) {
+    const areaExpr = names.has("area")
+      ? names.has("tag")
+        ? "COALESCE(area, tag, 'scan')"
+        : "COALESCE(area, 'scan')"
+      : names.has("tag")
+        ? "COALESCE(tag, 'scan')"
+        : "'scan'";
+    const atExpr = names.has("at") ? "COALESCE(at, '')" : "''";
+    const msgExpr = names.has("message") ? "COALESCE(message, '')" : "''";
+    const detailExpr = names.has("detail_json") ? "detail_json" : "NULL";
+    await db.execAsync(`
+      DROP TABLE IF EXISTS debug_log_migrated;
+      CREATE TABLE debug_log_migrated (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at TEXT NOT NULL,
+        area TEXT NOT NULL,
+        message TEXT NOT NULL,
+        detail_json TEXT
+      );
+      INSERT INTO debug_log_migrated (at, area, message, detail_json)
+        SELECT ${atExpr}, ${areaExpr}, ${msgExpr}, ${detailExpr} FROM debug_log ORDER BY id ASC;
+      DROP TABLE debug_log;
+      ALTER TABLE debug_log_migrated RENAME TO debug_log;
+    `);
+    return;
+  }
+  const missing: [string, string][] = [
+    ["at", "ALTER TABLE debug_log ADD COLUMN at TEXT NOT NULL DEFAULT ''"],
+    ["area", "ALTER TABLE debug_log ADD COLUMN area TEXT NOT NULL DEFAULT 'scan'"],
+    ["message", "ALTER TABLE debug_log ADD COLUMN message TEXT NOT NULL DEFAULT ''"],
+    ["detail_json", "ALTER TABLE debug_log ADD COLUMN detail_json TEXT"],
+  ];
+  for (const [col, sql] of missing) {
+    if (!names.has(col)) {
+      await db.execAsync(sql);
+    }
+  }
+}
 
 export function subscribeDebugLog(listener: () => void): () => void {
   listeners.add(listener);
@@ -83,8 +145,8 @@ export async function debugLog(
       await insertRow(db, row);
     } catch (firstError) {
       const msg = firstError instanceof Error ? firstError.message : String(firstError);
-      if (/no such table/i.test(msg)) {
-        await db.execAsync(CREATE_DEBUG_LOG_SQL);
+      if (/no such table|no such column|has no column named|not null constraint/i.test(msg)) {
+        await ensureDebugLogTable(db);
         await insertRow(db, row);
       } else {
         throw firstError;
@@ -111,11 +173,16 @@ export async function listDebug(db: SQLiteDatabase): Promise<DebugEntry[]> {
     persisted = rows.map((row) => ({ at: row.at, area: row.area, message: row.message, detail: row.detail_json }));
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    if (/no such table/i.test(msg)) {
+    if (/no such table|no such column|has no column named/i.test(msg)) {
       try {
-        await db.execAsync(CREATE_DEBUG_LOG_SQL);
-      } catch {
-        // Fall through to memory buffer.
+        await ensureDebugLogTable(db);
+        const rows = await db.getAllAsync<{ at: string; area: string; message: string; detail_json: string | null }>(
+          `SELECT at, area, message, detail_json FROM debug_log ORDER BY id DESC LIMIT ${MAX_ENTRIES}`,
+        );
+        persisted = rows.map((row) => ({ at: row.at, area: row.area, message: row.message, detail: row.detail_json }));
+        lastWriteError = null;
+      } catch (retryError) {
+        lastWriteError = retryError instanceof Error ? retryError.message : String(retryError);
       }
     } else {
       lastWriteError = msg;

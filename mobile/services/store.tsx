@@ -113,7 +113,9 @@ interface Store {
   deleteMeal: (id: string, pendingCreate: boolean, photoId?: string | null) => Promise<void>;
   logWeight: (localDate: string, weightKg: number) => Promise<void>;
   acceptPhotoConsent: () => Promise<void>;
-  addMealPhoto: (uri: string, captured?: { capturedAt: string; localDate: string }) => Promise<string>;
+  addMealPhoto: (uri: string, captured?: { capturedAt: string; localDate: string }, assetId?: string) => Promise<string>;
+  /** Triggers an immediate UI reload of day/week/log screens after direct SQLite writes. */
+  notifyChange: () => void;
   /** Returns "" when nothing new turned up, unless `announceEmpty` asks for that message too. */
   scanMealPhotos: (announceEmpty?: boolean) => Promise<string>;
   scanHistory: (days: number, onProgress: (progress: HistoryProgress) => void, signal: AbortSignal) => Promise<HistoryScanResult>;
@@ -634,7 +636,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setRefreshToken((token) => token + 1);
         if (AppState.currentState === "active") void runPass({ reason: "foreground", active: true });
       },
-      addMealPhoto: async (uri, captured) => {
+      notifyChange: () => {
+        setRefreshToken((token) => token + 1);
+      },
+      addMealPhoto: async (uri, captured, assetId) => {
         if (!db || mode !== "account") return "Sign in with Google before analyzing a meal photo.";
         const prepared = await prepareMealImage(uri);
         const when = captured ?? capturedToday();
@@ -651,11 +656,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const result = await importPreparedPhoto(db, prepared, {
           ...when,
           source: "manual",
+          assetId,
           forceMeal: true,
           onDeviceVerdict,
           onDeviceLabels,
         });
-        if (result.kind === "meal") setFocusDate(when.localDate);
+        if (result.kind === "meal" || result.kind === "duplicate") setFocusDate(when.localDate);
         // The meal is already in the local log. Refresh before sync so a picker blur cannot skip the update.
         setRefreshToken((token) => token + 1);
         try {

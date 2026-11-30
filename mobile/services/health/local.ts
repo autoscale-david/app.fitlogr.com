@@ -58,7 +58,8 @@ async function applyDay(db: SQLiteDatabase, localDate: string, records: HealthSy
   }
   await writeAggregate(db, localDate, "active_kcal", sum(live, "active_calories"));
   await writeAggregate(db, localDate, "resting_kcal", sum(live, "resting_calories"));
-  await writeAggregate(db, localDate, "steps", sum(live, "steps"));
+  const totalSteps = sum(live, "steps");
+  await writeAggregate(db, localDate, "steps", totalSteps != null ? Math.round(totalSteps) : null);
   const heart = latest(live.filter((record) => record.record_type === "heart_rate"));
   if (heart) {
     await writeAggregate(db, localDate, "avg_hr", heart.value);

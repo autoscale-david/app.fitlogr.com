@@ -265,6 +265,21 @@ describe("photo contracts", () => {
     expect(decoded.height).toBe(8);
     expect(dHashFromLuma(decoded.luma)).toBe("1010101010101010");
   });
+
+  it("decodes 9x8 PNG without DecompressionStream (Hermes fallback)", async () => {
+    const png = encodeGrayPng(9, 8, (x, y) => ((x + y) * 19) & 255);
+    const native = await pngLuma(png);
+    const original = globalThis.DecompressionStream;
+    try {
+      (globalThis as Record<string, unknown>).DecompressionStream = undefined;
+      const pure = await pngLuma(png);
+      expect(pure.width).toBe(native.width);
+      expect(pure.height).toBe(native.height);
+      expect(dHashFromLuma(pure.luma)).toBe(dHashFromLuma(native.luma));
+    } finally {
+      (globalThis as Record<string, unknown>).DecompressionStream = original;
+    }
+  });
 });
 
 function encodeGrayPng(width: number, height: number, pixel: (x: number, y: number) => number): Uint8Array {

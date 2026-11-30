@@ -261,8 +261,26 @@ function mapImport(result: ImportResult): AnalyzeOutcome {
   if (result.kind === "offline") return { kind: "error", message: result.message };
   if (result.kind === "consent") return { kind: "paused", message: result.message };
   if (result.kind === "error") return { kind: "error", message: result.message };
-  if (result.kind === "duplicate" || result.kind === "skipped") {
-    return { kind: result.kind === "duplicate" ? "duplicate" : "excluded", message: result.message, remotePhotoId: result.remotePhotoId, classification: result.classification, estimate: result.estimate, confidence: result.confidence };
+  if (result.kind === "duplicate") {
+    return {
+      kind: "duplicate",
+      message: result.message,
+      mealId: result.mealId,
+      remotePhotoId: result.remotePhotoId,
+      classification: result.classification,
+      estimate: result.estimate,
+      confidence: result.confidence,
+    };
+  }
+  if (result.kind === "skipped") {
+    return {
+      kind: "excluded",
+      message: result.message,
+      remotePhotoId: result.remotePhotoId,
+      classification: result.classification,
+      estimate: result.estimate,
+      confidence: result.confidence,
+    };
   }
   if (result.classification === "workout") {
     return { kind: "workout", remotePhotoId: result.remotePhotoId, classification: "workout", confidence: result.confidence, estimate: result.estimate, message: result.message };

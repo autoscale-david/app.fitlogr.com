@@ -70,7 +70,9 @@ export default function PhotoDayScreen() {
             : result.kind === "not_meal"
               ? "ignore"
               : result.kind === "duplicate"
-                ? "duplicate"
+                ? row.aiState === "meal"
+                  ? "meal"
+                  : "duplicate"
                 : result.kind === "skipped"
                   ? "excluded"
                   : result.kind === "offline" || result.kind === "error"
@@ -105,11 +107,13 @@ export default function PhotoDayScreen() {
       await debugLog(db, {
         area: "photo",
         message: `Analyze Now finished for ${row.captureDate}: ${result.message}`,
-        detail: { assetId: row.id, kind: result.kind, mealId: result.mealId ?? null },
+        detail: { assetId: row.id, kind: result.kind, mealId: result.mealId ?? null, kcal: result.kcal ?? null },
       });
       setRowNotes((prev) => ({ ...prev, [row.id]: result.message }));
+      // Immediately notify the shared store so Today's Log tab updates right away, then refresh this screen and sync.
+      store.notifyChange();
       await load();
-      if (result.kind === "meal") void store.sync(true, false);
+      if (result.kind === "meal" || result.kind === "duplicate") void store.sync(true, false);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not analyze this photo.";
       setRowNotes((prev) => ({ ...prev, [row.id]: message }));
@@ -124,11 +128,12 @@ export default function PhotoDayScreen() {
       if (row.mealId) await store.deleteMeal(row.mealId, false, row.remotePhotoId);
       const db = await openFitlogrDatabase();
       await db.runAsync(
-        `UPDATE local_media_assets SET scan_status = 'excluded', updated_at = ? WHERE local_asset_id = ?`,
+        `UPDATE local_media_assets SET scan_status = 'excluded', meal_id = NULL, updated_at = ? WHERE local_asset_id = ?`,
         new Date().toISOString(),
         row.id,
       );
       setSelected(null);
+      store.notifyChange();
       await load();
     } catch (error) {
       setRowNotes((prev) => ({ ...prev, [row.id]: error instanceof Error ? error.message : "Could not update photo." }));
@@ -151,6 +156,8 @@ export default function PhotoDayScreen() {
         const expanded = selected === row.id;
         const busy = analyzingId === row.id;
         const rowNote = rowNotes[row.id];
+        const statusText = aiLine(row);
+        const macros = formatMacros(row.estimate);
         return (
           <View key={row.id}>
             <Pressable
@@ -167,9 +174,9 @@ export default function PhotoDayScreen() {
                   {row.labels[0] ? ` · ${row.labels[0].id} ${Math.round(row.labels[0].confidence * 100)}%` : ""}
                 </Text>
                 <Text style={ui.meta}>
-                  {aiLine(row)}
-                  {row.estimate?.kcal !== undefined ? ` · ${Math.round(row.estimate.kcal)} kcal` : ""}
-                  {(row.classification === "meal" || row.aiState === "meal") && !row.mealId ? " · not on the log" : ""}
+                  {statusText}
+                  {row.estimate?.kcal !== undefined && row.aiState !== "duplicate" ? ` · ${Math.round(row.estimate.kcal)} kcal` : ""}
+                  {row.aiState === "meal" && !row.mealId ? " · not on the log" : ""}
                 </Text>
               </View>
               <Text style={ui.meta}>{expanded ? "▲" : "▼"}</Text>
@@ -177,13 +184,24 @@ export default function PhotoDayScreen() {
             {expanded ? (
               <View style={[ui.card, styles.inlineDetail]}>
                 <PhotoThumb row={row} large />
+                <Text style={[ui.cardTitle, { marginTop: 8 }]}>
+                  {row.estimate?.name
+                    ? `${row.estimate.name}${row.estimate.kcal !== undefined ? ` · ${Math.round(row.estimate.kcal)} kcal` : ""}`
+                    : statusText}
+                </Text>
+                {macros ? <Text style={ui.body}>{macros}</Text> : null}
+                {row.estimate?.items?.length ? (
+                  <Text style={ui.meta}>
+                    {row.estimate.items.map((item) => `${item.name} ${Math.round(item.kcal)} kcal`).join(" · ")}
+                  </Text>
+                ) : null}
+                {row.estimate?.reason ? <Text style={ui.body}>{row.estimate.reason}</Text> : null}
+                <Text style={ui.meta}>
+                  Status: {statusText}
+                </Text>
                 <Text style={ui.body}>
                   {row.labels.map((label) => `${label.id} ${Math.round(label.confidence * 100)}%`).join(" · ") || "No labels"}
                 </Text>
-                {row.estimate?.reason ? <Text style={ui.body}>{row.estimate.reason}</Text> : null}
-                {row.estimate?.items?.length ? (
-                  <Text style={ui.meta}>{row.estimate.items.map((item) => `${item.name} ${Math.round(item.kcal)}`).join(" · ")}</Text>
-                ) : null}
                 <Text style={ui.meta}>
                   Classified {formatLocalDateTime(row.classifiedAt) ?? "—"} · Analyzed {formatLocalDateTime(row.aiAt) ?? "—"}
                 </Text>
@@ -220,7 +238,7 @@ export default function PhotoDayScreen() {
 
 function HealthBlock({ health }: { health: DayHealth }) {
   const bits = [
-    health.steps != null ? `${Math.round(health.steps)} steps` : null,
+    health.steps != null ? `${Math.round(health.steps).toLocaleString()} steps` : null,
     health.activeKcal != null ? `${Math.round(health.activeKcal)} kcal burned` : null,
     health.avgHr != null ? `${Math.round(health.avgHr)} bpm` : null,
     health.weightKg != null ? `${health.weightKg.toFixed(1)} kg` : null,
@@ -269,12 +287,23 @@ function PhotoThumb({ row, large }: { row: AuditEntry; large?: boolean }) {
   );
 }
 
-function aiLine(row: AuditEntry): string {
+export function aiLine(row: Pick<AuditEntry, "aiState" | "classification" | "mealId">): string {
+  if (row.aiState === "duplicate") return "skipped (duplicate)";
+  if (row.aiState === "excluded") return "excluded";
   if (row.aiState === "not_sent") return "not sent";
-  if (row.classification === "meal" || row.aiState === "meal") return "meal";
-  if (row.classification === "workout" || row.aiState === "workout") return "workout";
-  if (row.classification === "ignore" || row.aiState === "ignore") return "none";
+  if (row.aiState === "meal" || row.classification === "meal") return "meal";
+  if (row.aiState === "workout" || row.classification === "workout") return "workout";
+  if (row.aiState === "ignore" || row.classification === "ignore") return "not a meal";
   return row.aiState;
+}
+
+function formatMacros(estimate: AuditEntry["estimate"]): string | null {
+  if (!estimate) return null;
+  const parts: string[] = [];
+  if (typeof estimate.protein_g === "number") parts.push(`P ${Math.round(estimate.protein_g)}g`);
+  if (typeof estimate.carbs_g === "number") parts.push(`C ${Math.round(estimate.carbs_g)}g`);
+  if (typeof estimate.fat_g === "number") parts.push(`F ${Math.round(estimate.fat_g)}g`);
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 function clock(iso: string | null): string {

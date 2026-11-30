@@ -1,10 +1,13 @@
-import { useState } from "react";
-import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { useEffect, useState } from "react";
+import { ActivityIndicator, Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { requestCameraPermissionsAsync, requestMediaLibraryPermissionsAsync, launchCameraAsync, launchImageLibraryAsync } from "expo-image-picker";
 import { localCaptureFromExif } from "@fitlogr/shared";
 import { MealPhotoConsent } from "./MealPhotoConsent";
+import { openFitlogrDatabase } from "../services/db";
+import { localDateISO } from "../services/dates";
+import { summarizeAuditDay, type DayPhotoSummary } from "../services/engine/auditQuery";
 import { isExpoGo } from "../services/expoGo";
 import { useStore } from "../services/store";
 import { colors } from "../theme";
@@ -12,13 +15,34 @@ import { colors } from "../theme";
 type PhotoAction = "camera" | "library" | "scan";
 
 /** Log screen actions: analyze a meal photo, take one, or enter a meal by hand. */
-export function MealPhotoPicker({ onManual }: { onManual: () => void }) {
+export function MealPhotoPicker({ selectedDate = localDateISO(), onManual }: { selectedDate?: string; onManual: () => void }) {
   const store = useStore();
   const [consentOpen, setConsentOpen] = useState(false);
   const [pending, setPending] = useState<PhotoAction | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [daySummary, setDaySummary] = useState<DayPhotoSummary | null>(null);
   const canScan = !isExpoGo();
+
+  useEffect(() => {
+    if (!store.ready || store.mode !== "account") {
+      setDaySummary(null);
+      return;
+    }
+    let cancelled = false;
+    void openFitlogrDatabase()
+      .then((db) => summarizeAuditDay(db, selectedDate))
+      .then((summary) => {
+        if (!cancelled) setDaySummary(summary);
+      })
+      .catch(() => {
+        if (!cancelled) setDaySummary(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDate, store.ready, store.mode, store.refreshToken, store.photoScan.active]);
+
   // Automatic meal logging needs full photo access. Say so here instead of silently finding nothing.
   const access = store.photoScan.access;
   const accessPrompt =
@@ -51,7 +75,7 @@ export function MealPhotoPicker({ onManual }: { onManual: () => void }) {
     setNote(null);
     try {
       if (action === "scan") {
-        setNote(await store.scanMealPhotos(true));
+        await store.scanMealPhotos(false);
         return;
       }
       const picked = await pick(action);
@@ -60,13 +84,18 @@ export function MealPhotoPicker({ onManual }: { onManual: () => void }) {
         return;
       }
       const when = localCaptureFromExif(picked.exif);
-      setNote(await store.addMealPhoto(picked.uri, when));
+      setNote(await store.addMealPhoto(picked.uri, when, picked.assetId));
     } catch (error) {
       setNote(error instanceof Error ? error.message : "The photo could not be analyzed.");
     } finally {
       setBusy(false);
     }
   }
+
+  const dayLine =
+    daySummary && daySummary.checked > 0
+      ? `${daySummary.checked} ${daySummary.checked === 1 ? "photo" : "photos"} checked · ${daySummary.lookLikeFood} look like food · ${daySummary.analysed} analysed · ${daySummary.waiting} waiting`
+      : null;
 
   return (
     <View style={styles.wrap}>
@@ -110,8 +139,8 @@ export function MealPhotoPicker({ onManual }: { onManual: () => void }) {
       ) : null}
       {note ? (
         <Text style={styles.note}>{note}</Text>
-      ) : !busy && !store.photoScan.active && store.photoScan.message && !accessPrompt ? (
-        <Text style={styles.note}>{store.photoScan.message}</Text>
+      ) : !busy && !store.photoScan.active && dayLine && !accessPrompt ? (
+        <Text style={styles.note}>{dayLine}</Text>
       ) : null}
       <MealPhotoConsent
         visible={consentOpen}
@@ -159,7 +188,9 @@ function Action({
   );
 }
 
-async function pick(action: "camera" | "library"): Promise<{ uri: string; exif: Record<string, unknown> | null } | null> {
+async function pick(
+  action: "camera" | "library",
+): Promise<{ uri: string; exif: Record<string, unknown> | null; assetId?: string } | null> {
   const permission =
     action === "camera" ? await requestCameraPermissionsAsync() : await requestMediaLibraryPermissionsAsync();
   if (!permission.granted) {
@@ -173,7 +204,9 @@ async function pick(action: "camera" | "library"): Promise<{ uri: string; exif: 
   if (result.canceled) return null;
   const asset = result.assets[0];
   if (!asset?.uri) return null;
-  return { uri: asset.uri, exif: asset.exif ?? null };
+  const rawId = typeof asset.assetId === "string" && asset.assetId.trim() !== "" ? asset.assetId.trim() : undefined;
+  const assetId = rawId && Platform.OS === "ios" && !rawId.startsWith("ph://") ? `ph://${rawId}` : rawId;
+  return { uri: asset.uri, exif: asset.exif ?? null, assetId };
 }
 
 const styles = StyleSheet.create({
