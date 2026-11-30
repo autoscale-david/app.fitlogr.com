@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AppState } from "react-native";
 import type { SQLiteDatabase } from "expo-sqlite";
-import { AI_PHOTO_CONSENT_VERSION, type DailyInsight, type TrendsResponse } from "@fitlogr/shared";
+import { AI_PHOTO_CONSENT_VERSION, type DailyInsight, type ReviewDay, type TrendsResponse } from "@fitlogr/shared";
 import { api, SessionExpired } from "./api";
 import { getHealthProvider, readHealthConnection, syncAppleHealth, syncHealthHistory, type HealthConnection } from "./health";
 import { APPLE_HEALTH_DISABLED_KEY } from "./health/sync";
@@ -52,6 +52,7 @@ import { debugLog } from "./engine/debugLog";
 import { subscribeEngine, runPass } from "./engine/runPass";
 import { APPLE_PHOTOS_DISABLED_KEY, APPLE_PHOTOS_SYNCED_KEY, runPhotoPipeline } from "./engine/photoPass";
 import { readRuntimeDiagnostics } from "./diagnostics";
+import { queryReviewDays } from "./reviewData";
 import { queueMeal, queueMealDelete, queuePhotoExclude, queueSettings, queueWeight, syncAccount } from "./sync";
 
 interface Account {
@@ -93,6 +94,8 @@ interface Store {
   readLocal: (key: string) => Promise<string | null>;
   writeLocal: (key: string, value: string) => Promise<void>;
   listWeights: (from: string, to: string) => Promise<{ localDate: string; weightKg: number }[]>;
+  /** Daily review rows for an inclusive local date range. Local SQLite, including synced history. */
+  loadReviewDays: (from: string, to: string, today: string) => Promise<ReviewDay[]>;
   loadInsight: (date: string) => Promise<DailyInsight | null>;
   loadTrends: (days: 7 | 14 | 30) => Promise<TrendsResponse | null>;
   localMealPhoto: (photoId: string) => Promise<{ thumbUri: string | null; fileUri: string | null; libraryId: string | null } | null>;
@@ -399,6 +402,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       listWeights: (from, to) => {
         if (!db) throw new Error("Database is not open");
         return listWeights(db, from, to);
+      },
+      loadReviewDays: (from, to, today) => {
+        if (!db || !goals) return Promise.resolve([]);
+        const plan = goals.plan;
+        return sealPlanSnapshots(db, goals, today).then(() => queryReviewDays(db, plan, from, to, today));
       },
       loadInsight: async (date) => {
         if (!db || mode !== "account") return null;

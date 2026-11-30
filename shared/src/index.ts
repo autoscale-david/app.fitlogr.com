@@ -1,4 +1,5 @@
 export * from "./caloriePlan";
+export * from "./reviewCharts";
 export {
   KCAL_PER_KG,
   MIN_COMPLETE_INTAKE_KCAL,
