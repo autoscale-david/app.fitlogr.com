@@ -1,7 +1,7 @@
 import { Platform } from "react-native";
 import { isExpoGo } from "../expoGo";
-import type { HealthSyncRecord } from "@fitlogr/shared";
-import { deviceTimeZone, localDateISO } from "../dates";
+import { restingEnergyLookback, type HealthSyncRecord } from "@fitlogr/shared";
+import { deviceTimeZone, localDateISO, parseLocalDate } from "../dates";
 import type { HealthPermissionState, HealthProvider, HealthSyncBatch } from "./types";
 
 const READ_TYPES = [
@@ -294,6 +294,27 @@ export class HealthKitProvider implements HealthProvider {
     const samples = (workouts.workouts ?? []).map((workout) => (typeof workout.toJSON === "function" ? workout.toJSON() : workout));
     records.push(...samples.filter((workout) => asDate(workout.startDate) >= start).map((workout) => this.workoutRecord(workout)));
     return { records, nextCheckpoints: {} };
+  }
+
+  /**
+   * Daily Resting Energy for completed local days, newest data from
+   * `HKQuantityTypeIdentifierBasalEnergyBurned`. That type is already in the
+   * read set, so this uses the HealthKit module the app already ships.
+   * `today` is excluded: the query ends at local midnight.
+   */
+  async queryRestingEnergyDays(days: number, today: string): Promise<{ date: string; restingKcal: number }[]> {
+    const range = restingEnergyLookback(today, days);
+    const start = parseLocalDate(range.start);
+    const end = parseLocalDate(range.end);
+    const buckets = await this.rangeStatistics("HKQuantityTypeIdentifierBasalEnergyBurned", ["cumulativeSum"], "kcal", start, end);
+    const samples: { date: string; restingKcal: number }[] = [];
+    for (const bucket of buckets) {
+      const quantity = bucket.sumQuantity;
+      if (!quantity || !includeBucket(bucket, quantity.quantity)) continue;
+      const when = asDate(bucket.startDate ?? start);
+      samples.push({ date: localDateISO(when), restingKcal: quantity.quantity });
+    }
+    return samples;
   }
 
   statusMessage(permission: HealthPermissionState, available: boolean): string {

@@ -14,6 +14,14 @@ export {
 } from "./maintenance";
 export type { EstimateDay, EstimateWeight, MaintenanceEstimate, MaintenancePeriod } from "./maintenance";
 export {
+  RESTING_ESTIMATE_LOOKBACK_DAYS,
+  RESTING_ESTIMATE_TARGET_DAYS,
+  estimateRestingMaintenance,
+  mergeRestingEnergyDays,
+  restingEnergyLookback,
+} from "./restingEnergyEstimate";
+export type { RestingEnergyDay, RestingEnergyEstimate } from "./restingEnergyEstimate";
+export {
   atwaterCalories,
   calorieBudget,
   caloriesRemaining,

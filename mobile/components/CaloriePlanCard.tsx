@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, Pressable, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import {
   NO_END_DATE_LABEL,
@@ -10,6 +10,7 @@ import {
   WEEKDAY_SHORT,
   clampCycleLength,
   clampMaintenance,
+  estimateRestingMaintenance,
   cycleDateLabels,
   cycleFooter,
   dayKeyFor,
@@ -38,11 +39,11 @@ import {
   type PlanDates,
 } from "@fitlogr/shared";
 import { DayEditorSheet } from "./DayEditorSheet";
-import { MaintenanceEstimateCard } from "./MaintenanceEstimateCard";
 import { DatePickerSheet, EndDateSheet } from "./PlanDateSheets";
 import { Segmented, StepperButton, controlStyles } from "./planControls";
 import { dayColor } from "./planTone";
 import { localDateISO } from "../services/dates";
+import { readRestingEnergyForEstimate, type RestingEnergyLive } from "../services/health/restingEnergy";
 import { ui } from "./settingsUi";
 import { colors } from "../theme";
 
@@ -76,6 +77,8 @@ export function CaloriePlanCard({
   const [sheet, setSheet] = useState<"start" | "end" | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [maintenanceError, setMaintenanceError] = useState(false);
+  const [estimating, setEstimating] = useState(false);
+  const [estimateNote, setEstimateNote] = useState<{ tone: "info" | "error"; text: string } | null>(null);
 
   useEffect(() => {
     if (openEndsSignal > 0) setSheet("end");
@@ -87,6 +90,37 @@ export function CaloriePlanCard({
   const todayKey = dayKeyFor(plan, today);
   const total = planTotal(plan);
   const maintenance = plan.maintenanceCalories;
+
+  async function estimateFromHealth() {
+    setEstimating(true);
+    setEstimateNote(null);
+    try {
+      const today = localDateISO();
+      const read = await readRestingEnergyForEstimate(today);
+      const estimate = estimateRestingMaintenance({ today, days: read.days });
+      if (estimate.maintenanceKcal == null) {
+        setEstimateNote(emptyRestingNote(read.live, estimate.message));
+        return;
+      }
+      const accepted = clampMaintenance(estimate.maintenanceKcal);
+      if (accepted == null) {
+        setEstimateNote({
+          tone: "info",
+          text: `${estimate.message} ${estimate.maintenanceKcal} kcal is outside ${PLAN_LIMITS.maintenanceMin}–${PLAN_LIMITS.maintenanceMax}, so the field was left unchanged.`,
+        });
+        return;
+      }
+      if (accepted !== maintenance) {
+        setMaintenanceError(false);
+        onChange({ ...plan, maintenanceCalories: accepted });
+      }
+      setEstimateNote({ tone: "info", text: estimate.message });
+    } catch {
+      setEstimateNote({ tone: "error", text: "Resting Energy could not be read." });
+    } finally {
+      setEstimating(false);
+    }
+  }
 
   function setDates(next: PlanDates) {
     onChange(withSelectedPlanDates(plan, next));
@@ -128,21 +162,34 @@ export function CaloriePlanCard({
     <>
     <View style={ui.card}>
       <View style={styles.firstRow}>
-        <Text style={styles.rowLabel}>Maintenance calories</Text>
-        <IntegerInput
-          value={maintenance}
-          accessibilityLabel="Maintenance calories"
-          onCommit={(value) => {
-            const valid = clampMaintenance(value);
-            setMaintenanceError(valid == null);
-            if (valid != null && valid !== maintenance) onChange({ ...plan, maintenanceCalories: valid });
-            return valid != null;
-          }}
-        />
+        <Text style={[styles.rowLabel, styles.maintenanceLabel]}>Maintenance calories</Text>
+        <View style={styles.estimateCluster}>
+          <Pressable
+            style={[styles.estimateButton, estimating && styles.estimateButtonBusy]}
+            onPress={() => void estimateFromHealth()}
+            disabled={estimating}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel="Estimate from Resting Energy"
+          >
+            {estimating ? <ActivityIndicator color={colors.text} size="small" /> : <Text style={styles.estimateButtonText}>Estimate</Text>}
+          </Pressable>
+          <IntegerInput
+            value={maintenance}
+            accessibilityLabel="Maintenance calories"
+            onCommit={(value) => {
+              setEstimateNote(null);
+              const valid = clampMaintenance(value);
+              setMaintenanceError(valid == null);
+              if (valid != null && valid !== maintenance) onChange({ ...plan, maintenanceCalories: valid });
+              return valid != null;
+            }}
+          />
+        </View>
       </View>
       {maintenanceError ? <Text style={styles.error}>Enter a whole number from 1000 to 6000.</Text> : null}
+      {estimateNote ? <Text style={estimateNote.tone === "error" ? styles.error : styles.estimateNote}>{estimateNote.text}</Text> : null}
       <Text style={controlStyles.helper}>Your baseline: calories you burn on a day with no logged exercise. Workouts are added on top.</Text>
-      <MaintenanceEstimateCard />
     </View>
 
     <View style={ui.card}>
@@ -357,8 +404,29 @@ function IntegerInput({
   );
 }
 
+function emptyRestingNote(live: RestingEnergyLive, fallback: string): { tone: "info" | "error"; text: string } {
+  if (live === "failed") return { tone: "error", text: "Apple Health Resting Energy could not be read." };
+  if (live === "disconnected") return { tone: "info", text: "Apple Health is disconnected, and no Resting Energy is saved on this phone." };
+  if (live === "off") return { tone: "info", text: "Apple Health access is off, and no Resting Energy is saved on this phone." };
+  return { tone: "info", text: fallback };
+}
+
 const styles = StyleSheet.create({
-  firstRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
+  firstRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" },
+  maintenanceLabel: { flexShrink: 1 },
+  estimateCluster: { flexDirection: "row", alignItems: "center", gap: 8 },
+  estimateButton: {
+    minWidth: 84,
+    minHeight: 32,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: "#222428",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  estimateButtonBusy: { opacity: 0.6 },
+  estimateButtonText: { color: colors.green, fontWeight: "800", fontSize: 14 },
+  estimateNote: { color: colors.muted, marginTop: 6, fontSize: 13, lineHeight: 18 },
   inlineRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 8, gap: 10 },
   rowLabel: { color: colors.muted, fontSize: 14 },
   sectionGap: { marginTop: 10 },
