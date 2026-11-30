@@ -7,17 +7,29 @@ export const DEFAULT_VISION_FALLBACK = "openai/gpt-4.1-mini";
 
 const VISION_TIMEOUT_MS = 20_000;
 
+/** One wrapped or bottled serving a person is about to eat, including a sealed package. */
+export const PACKAGED_SERVING_RULE =
+  "A single packaged serving is a meal even when the wrapper is still sealed: one protein bar, snack bar, yogurt cup, bottled shake or drink, prepackaged sandwich or salad, or a close-up of that item's nutrition label. Read printed calories and macros from the wrapper or nutrition facts whenever they are visible. When the front shows only some numbers, such as protein grams, net carbs, and sugar, and not a full panel, still classify it as a meal and estimate the missing calories and macros from those numbers and a typical product of that brand. One bar, cup, bottle, or sandwich on a table, counter, desk, or in a hand is a meal.";
+
+/** Retail scenes that are not one serving and must stay ignored. */
+export const RETAIL_CONTEXT_RULE =
+  "supermarket or grocery aisles, shopping carts, pantries or fridges stocked with many packages, receipts, restaurant menus with no food in the frame, and empty or non-food packaging (a shipping box, an empty wrapper, or a display of many identical units)";
+
+/** Appended when the person taps Analyze Now (force_meal). */
+export const FORCE_MEAL_INSTRUCTION =
+  `The person asked to analyze this photo again. If it shows any single food or drink they could consume, including a sealed single-serving package or a nutrition label, classify it as "meal" and estimate calories and macros even when the case is borderline. Do not answer "ignore" only because the package is unopened. Still ignore ${RETAIL_CONTEXT_RULE}. Still use "workout" only for an exercise console showing calories burned above 0. Do not merge unrelated photos into one meal.`;
+
 export const VISION_PROMPT = `You classify one photo for a nutrition and fitness log and estimate calories. Reply with JSON only, no markdown fences or extra text.
 Use this exact JSON key order so you verify visual evidence before choosing numbers:
 {"scene_check":string,"console_windows":[{"label":string,"value":string,"unit":string}],"portion_notes":string|null,"classification":"meal"|"workout"|"ignore","is_meal":boolean,"confidence":number,"meal_name":string|null,"suggested_meal_type":"breakfast"|"lunch"|"dinner"|"snack"|"meal"|null,"notes":string|null,"reason":string,"burn_kcal":number|null,"items":[{"name":string,"quantity":number,"unit":string,"estimated_grams":number|null,"protein_g":number,"carbs_g":number,"fat_g":number,"calories_kcal":number,"confidence":number}]}
 
 1. Classification rules:
-- "meal": ONLY when the photo shows actual edible food or a caloric beverage (>=10 kcal, e.g. latte, juice, smoothie, soda, alcohol) that someone is about to eat or is eating. Set is_meal to true, burn_kcal to null, console_windows to [].
+- "meal": when the photo shows edible food or a caloric beverage (>=10 kcal, e.g. latte, juice, smoothie, soda, alcohol, bottled protein shake) that someone is about to eat, is eating, or has as one serving. Set is_meal to true, burn_kcal to null, console_windows to []. ${PACKAGED_SERVING_RULE}
 - "workout": ONLY when the photo shows an exercise-machine console or workout summary screen displaying an active or completed calorie burn (> 0) with a window labeled calories, cal, or kcal. Set is_meal to false, items to [], portion_notes to null.
 - "ignore": Everything else, including:
   * plain water, ice, or plain black coffee / unsweetened tea with no milk, cream, sugar, or food;
   * empty or finished plates with only crumbs, sauce smudges, or utensils;
-  * menus, signs, receipts, or unopened retail boxes/grocery shelves;
+  * signs, and ${RETAIL_CONTEXT_RULE};
   * vehicle dashboards, speedometers, kitchen/bathroom scales, ovens, or clocks;
   * gym weights/equipment with no readable calorie readout, OR idle/powered-off/menu-only/lifetime-distance exercise consoles that do NOT display workout calories burned (> 0).
   Set is_meal to false, items to [], burn_kcal to 0, console_windows to [], portion_notes to null.
@@ -33,6 +45,7 @@ Use this exact JSON key order so you verify visual evidence before choosing numb
 - Estimate realistic cooked/plated gram weight (estimated_grams) from actual plate area and mound depth rather than tiny textbook minimums: a palm-sized cooked meat/fish portion is ~120-150g and a generous entree portion is ~180-250g; 1 cup cooked grains/pasta is ~160-180g; a full cafe pastry, thick waffle, or whole bagel is ~110-150g while half a bagel or small thin cut is ~45-55g; a generous mound of nuts is ~45-55g.
 - Account for visible or clearly prepared fats, dressings, sauces, syrups, spreads, and milk in coffee drinks (1 tsp oil ~4.5g / 40 kcal; 1 tbsp oil or vinaigrette ~14g / 115-120 kcal; 1-2 tbsp creamy sauce/mayo ~15-30g / 100-200 kcal; 1-2 tbsp syrup ~20-40g / 52-105 kcal). Do not add oil to plain raw produce or dry steamed foods, and do not double-count oil/dressing both inside a dish item and as a separate oil item.
 - Ground protein_g, carbs_g, fat_g, and calories_kcal in USDA FoodData Central densities for estimated_grams, and verify each item satisfies calories_kcal ≈ 4*protein_g + 4*carbs_g + 9*fat_g.
+- For one packaged serving, prefer the printed nutrition for that serving. Use quantity 1 and a unit of bar, cup, bottle, or package. If calories are not printed, estimate them from the visible protein, carbs, fat, or sugar and a typical product of that brand. Do not skip a sealed single serving.
 
 4. reason is one short sentence explaining the classification.`;
 
@@ -45,9 +58,15 @@ The photos are attached in order. Photo index 0 is the first image.
 1. same_meal is true only when the photos are one dining session: the same table or setting, overlapping dishes, a different camera angle, or extra dishes from that same sitting. A second angle of the same dinner is the same meal. Lunch and an unrelated snack are different meals even if both were taken within the hour.
 2. If same_meal is true, return exactly one group and list every photo index in photo_indexes. Deduplicate dishes visible from more than one angle: count a shared dish once, and include a dish that appears in only one photo. Return one meal_name and one items list for the whole meal. Do not add a second copy of a dish just because another photo shows it.
 3. If same_meal is false, return one group per distinct meal. Put each photo index in exactly one group, with that meal's own items.
-4. classification "meal" is only actual edible food or a caloric drink. "workout" is only an exercise console showing calories burned above 0. Everything else is "ignore" with items [].
+4. classification "meal" is plated food, a caloric drink, or one sealed single serving. ${PACKAGED_SERVING_RULE} classification "workout" is only an exercise console showing calories burned above 0. classification "ignore" includes ${RETAIL_CONTEXT_RULE}. Everything else that is not food, a drink, or a workout is "ignore" with items [].
 5. For a meal, estimate each food once from the plate, cup, and utensils you can see. Use realistic cooked portions and visible fats or sauces. Ground protein_g, carbs_g, fat_g, and calories_kcal so calories_kcal is about 4*protein_g + 4*carbs_g + 9*fat_g.
 6. reason is one short sentence.`;
+}
+
+export function composeVisionPrompt(imageCount: number, forceMeal = false): string {
+  const base = imageCount > 1 ? groupVisionPrompt(imageCount) : VISION_PROMPT;
+  if (!forceMeal) return base;
+  return `${base}\n\n${FORCE_MEAL_INSTRUCTION}`;
 }
 
 export interface VisionConfig {
@@ -56,6 +75,11 @@ export interface VisionConfig {
   model: string;
   fallbackModel: string;
   appUrl: string;
+}
+
+/** `forceMeal` is set when the person taps Analyze Now. */
+export interface VisionCallOptions {
+  forceMeal?: boolean;
 }
 
 export interface VisionAttempt {
@@ -95,13 +119,14 @@ export async function analyzeMealVision(
   fetchImpl: typeof fetch,
   config: VisionConfig,
   image: Uint8Array,
+  options?: VisionCallOptions,
 ): Promise<{ analysis: MealVision; attempts: VisionAttempt[] }> {
   const attempts: VisionAttempt[] = [];
-  const primary = await runModel(fetchImpl, config, [image], config.model, false);
+  const primary = await runModel(fetchImpl, config, [image], config.model, false, options);
   attempts.push(primary.attempt);
   if (primary.analysis) return { analysis: primary.analysis, attempts };
   if (config.fallbackModel && config.fallbackModel !== config.model) {
-    const fallback = await runModel(fetchImpl, config, [image], config.fallbackModel, true);
+    const fallback = await runModel(fetchImpl, config, [image], config.fallbackModel, true, options);
     attempts.push(fallback.attempt);
     if (fallback.analysis) return { analysis: fallback.analysis, attempts };
   }
@@ -112,21 +137,22 @@ export async function analyzeMealGroupVision(
   fetchImpl: typeof fetch,
   config: VisionConfig,
   images: readonly Uint8Array[],
+  options?: VisionCallOptions,
 ): Promise<{ parsed: ParsedMealGroup; attempts: VisionAttempt[] }> {
   if (images.length === 1 && images[0]) {
-    const single = await analyzeMealVision(fetchImpl, config, images[0]);
+    const single = await analyzeMealVision(fetchImpl, config, images[0], options);
     return {
       parsed: { sameMeal: true, groups: [{ photoIndexes: [0], vision: single.analysis }], unassigned: [] },
       attempts: single.attempts,
     };
   }
   const attempts: VisionAttempt[] = [];
-  const primary = await runModel(fetchImpl, config, images, config.model, false);
+  const primary = await runModel(fetchImpl, config, images, config.model, false, options);
   attempts.push(primary.attempt);
   const primaryParsed = primary.json ? parseMealGroupVision(primary.json, images.length) : null;
   if (primaryParsed) return { parsed: primaryParsed, attempts };
   if (config.fallbackModel && config.fallbackModel !== config.model) {
-    const fallback = await runModel(fetchImpl, config, images, config.fallbackModel, true);
+    const fallback = await runModel(fetchImpl, config, images, config.fallbackModel, true, options);
     attempts.push(fallback.attempt);
     const fallbackParsed = fallback.json ? parseMealGroupVision(fallback.json, images.length) : null;
     if (fallbackParsed) return { parsed: fallbackParsed, attempts };
@@ -140,6 +166,7 @@ async function runModel(
   images: readonly Uint8Array[],
   model: string,
   fallbackUsed: boolean,
+  options?: VisionCallOptions,
 ): Promise<{ attempt: VisionAttempt; analysis: MealVision | null; json: unknown | null }> {
   const started = Date.now();
   const attempt = (status: VisionAttempt["status"], analysis: MealVision | null, usage?: Usage): VisionAttempt => ({
@@ -155,7 +182,7 @@ async function runModel(
 
   let response: Response;
   try {
-    response = await fetchImpl(`${config.baseUrl}/chat/completions`, visionCompletionInit(config, model, images));
+    response = await fetchImpl(`${config.baseUrl}/chat/completions`, visionCompletionInit(config, model, images, options));
   } catch {
     return { attempt: attempt("upstream_error", null), analysis: null, json: null };
   }
@@ -226,12 +253,17 @@ function numberOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-export function visionCompletionInit(config: VisionConfig, model: string, image: Uint8Array | readonly Uint8Array[]): RequestInit {
+export function visionCompletionInit(
+  config: VisionConfig,
+  model: string,
+  image: Uint8Array | readonly Uint8Array[],
+  options?: VisionCallOptions,
+): RequestInit {
   const images = image instanceof Uint8Array ? [image] : [...image];
   const grouped = images.length > 1;
-  const content: Array<{ type: string; text?: string; image_url?: { url: string } }> = grouped
-    ? [{ type: "text", text: groupVisionPrompt(images.length) }]
-    : [{ type: "text", text: VISION_PROMPT }];
+  const content: Array<{ type: string; text?: string; image_url?: { url: string } }> = [
+    { type: "text", text: composeVisionPrompt(images.length, options?.forceMeal === true) },
+  ];
   images.forEach((bytes, index) => {
     if (grouped) content.push({ type: "text", text: `Photo index ${index}.` });
     content.push({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${bytesToBase64(bytes)}` } });

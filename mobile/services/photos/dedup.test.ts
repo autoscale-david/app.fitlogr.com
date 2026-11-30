@@ -137,6 +137,31 @@ describe("findLocalDuplicate (manual-pick <-> autoscan dedup)", () => {
     });
     expect(analyzeNow).toBeNull();
   });
+
+  it("lets Analyze Now retry a photo already marked not a meal", async () => {
+    const db = createTestDb();
+    db.raw.exec(`
+      INSERT INTO local_media_assets (local_asset_id, content_sha256, perceptual_hash, captured_at, capture_date, scan_status, remote_photo_id, meal_id, updated_at)
+      VALUES ('ph://protein-bar', '${"a".repeat(64)}', '0123456789abcdef', '2026-11-30T21:57:00.000Z', '2026-11-30', 'ignore', 'photo-bar', NULL, '2026-11-30T21:58:00.000Z');
+    `);
+    const blocked = await findLocalDuplicate(db as never, {
+      assetId: "ph://protein-bar",
+      sha256: "a".repeat(64),
+      dhash: "0123456789abcdef",
+      capturedAt: "2026-11-30T21:57:00.000Z",
+      localDate: "2026-11-30",
+    });
+    expect(blocked).toMatchObject({ kind: "not_meal", reason: "same_asset_non_meal" });
+    const analyzeNow = await findLocalDuplicate(db as never, {
+      assetId: "ph://protein-bar",
+      sha256: "a".repeat(64),
+      dhash: "0123456789abcdef",
+      capturedAt: "2026-11-30T21:57:00.000Z",
+      localDate: "2026-11-30",
+      forceMeal: true,
+    });
+    expect(analyzeNow).toBeNull();
+  });
 });
 
 describe("per-day photo summary & audit enrichment", () => {

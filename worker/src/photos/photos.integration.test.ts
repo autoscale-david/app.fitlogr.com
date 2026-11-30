@@ -29,7 +29,7 @@ let database: D1Database;
 let pending: { nonce: string; sub: string; email: string; name: string; refreshToken: string } | null = null;
 let refreshMode: "ok" | "revoked" = "ok";
 let mediaMode: "ok" | "missing" | "quota" = "ok";
-let visionMode: "meal" | "not_meal" | "workout" | "ignore" | "bad_json" = "meal";
+let visionMode: "meal" | "not_meal" | "workout" | "ignore" | "bad_json" | "priced_ignore" = "meal";
 let groupMode: "same" | "split" = "same";
 let lastVisionPrompt = "";
 let lastVisionImages = 0;
@@ -164,6 +164,114 @@ describe("meal photo analysis", () => {
     const repeat = await analyze(user.access_token, jpeg(4), "bbbbbbbbbbbbbbbb");
     expect((await repeat.json()).outcome).toBe("not_meal");
     expect(openRouterCalls).toBe(1);
+  });
+
+  it("replaces a not-a-meal photo when Analyze Now forces a new estimate", async () => {
+    const user = await signIn("proteinbar");
+    await consent(user.access_token);
+    visionMode = "not_meal";
+    const image = jpeg(51);
+    const hash = "9999999999999999";
+    const first = await analyze(user.access_token, image, hash, { upload_to_google_photos: false });
+    expect(first.status).toBe(200);
+    const saved = await first.json();
+    expect(saved.outcome).toBe("not_meal");
+    expect(saved.classification).toBe("ignore");
+    expect(lastVisionPrompt).toContain("protein bar");
+    expect(lastVisionPrompt).toContain("shopping carts");
+    expect(lastVisionPrompt).not.toContain("unopened retail");
+    expect(lastVisionPrompt).not.toContain("The person asked to analyze this photo again");
+    expect(openRouterCalls).toBe(1);
+
+    visionMode = "priced_ignore";
+    const forced = await analyze(user.access_token, image, hash, {
+      upload_to_google_photos: false,
+      force_meal: true,
+      client_photo_id: "client-retry-photo-id",
+    });
+    expect(forced.status).toBe(201);
+    const again = await forced.json();
+    expect(again.outcome).toBe("meal");
+    expect(again.classification).toBe("meal");
+    expect(again.photo.id).toBe(saved.photo.id);
+    expect(again.meal.photo_id).toBe(saved.photo.id);
+    expect(again.meal.name).toBe("Pumpkin pie protein bar");
+    expect(again.meal.calories_kcal).toBe(190);
+    expect(again.meal.protein_g).toBe(20);
+    expect(lastVisionPrompt).toContain("The person asked to analyze this photo again");
+    expect(lastVisionPrompt).toContain("even when the case is borderline");
+    const photos = await database.prepare("SELECT COUNT(*) AS n FROM photos WHERE user_id = ?").bind(user.userId).first<{ n: number }>();
+    expect(photos?.n).toBe(1);
+    const row = await database
+      .prepare("SELECT status, is_meal, ai_classification FROM photos WHERE id = ?")
+      .bind(saved.photo.id)
+      .first<{ status: string; is_meal: number; ai_classification: string }>();
+    expect(row).toEqual({ status: "analyzed_meal", is_meal: 1, ai_classification: "meal" });
+    const meals = await database.prepare("SELECT COUNT(*) AS n FROM meals WHERE user_id = ? AND deleted_at IS NULL").bind(user.userId).first<{ n: number }>();
+    expect(meals?.n).toBe(1);
+    expect(openRouterCalls).toBe(2);
+  });
+
+  it("keeps a single row when Analyze Now still finds no food", async () => {
+    const user = await signIn("stillignore");
+    await consent(user.access_token);
+    visionMode = "not_meal";
+    const image = jpeg(61);
+    const first = await analyze(user.access_token, image, "aaaaaaaaaaaaaaaa", { upload_to_google_photos: false });
+    const saved = await first.json();
+    const forced = await analyze(user.access_token, image, "aaaaaaaaaaaaaaaa", { upload_to_google_photos: false, force_meal: true });
+    expect(forced.status).toBe(200);
+    const body = await forced.json();
+    expect(body.outcome).toBe("not_meal");
+    expect(body.meal).toBeNull();
+    expect(body.photo.id).toBe(saved.photo.id);
+    const photos = await database.prepare("SELECT COUNT(*) AS n FROM photos WHERE user_id = ?").bind(user.userId).first<{ n: number }>();
+    expect(photos?.n).toBe(1);
+    expect(openRouterCalls).toBe(2);
+  });
+
+  it("updates a not-a-meal photo that is sent again inside a group", async () => {
+    const user = await signIn("bargroup");
+    await consent(user.access_token);
+    visionMode = "not_meal";
+    const bar = jpeg(62);
+    const skipped = await analyze(user.access_token, bar, "bbbbbbbbbbbbbbbb", {
+      upload_to_google_photos: false,
+      captured_at: "2026-11-30T21:57:00.000Z",
+      local_date: "2026-11-30",
+    });
+    const skippedBody = await skipped.json();
+    expect(skippedBody.outcome).toBe("not_meal");
+    visionMode = "meal";
+    const mealImage = jpeg(63);
+    const created = await analyze(user.access_token, mealImage, "cccccccccccccccc", {
+      upload_to_google_photos: false,
+      captured_at: "2026-11-30T21:20:00.000Z",
+      local_date: "2026-11-30",
+    });
+    const meal = await created.json();
+    expect(meal.outcome).toBe("meal");
+    groupMode = "same";
+    const response = await analyzeGroup(
+      user.access_token,
+      [
+        { image: mealImage, dhash: "cccccccccccccccc", capturedAt: "2026-11-30T21:20:00.000Z", localDate: "2026-11-30", role: "context" },
+        { image: bar, dhash: "bbbbbbbbbbbbbbbb", capturedAt: "2026-11-30T21:57:00.000Z", localDate: "2026-11-30", role: "new", forceMeal: true },
+      ],
+      meal.meal.id,
+    );
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.outcome).toBe("meal");
+    expect(body.meal.id).toBe(meal.meal.id);
+    expect(lastVisionPrompt).toContain("The person asked to analyze this photo again");
+    expect(lastVisionPrompt).toContain("protein bar");
+    const photos = await database.prepare("SELECT COUNT(*) AS n FROM photos WHERE user_id = ?").bind(user.userId).first<{ n: number }>();
+    expect(photos?.n).toBe(2);
+    const barRow = await database.prepare("SELECT status FROM photos WHERE id = ?").bind(skippedBody.photo.id).first<{ status: string }>();
+    expect(barRow?.status).toBe("analyzed_meal");
+    const links = await database.prepare("SELECT COUNT(*) AS n FROM meal_photos WHERE meal_id = ?").bind(meal.meal.id).first<{ n: number }>();
+    expect(links?.n).toBe(2);
   });
 
   it("returns a fresh display URL, a missing photo, and a revoked Google grant", async () => {
@@ -763,6 +871,26 @@ async function mockFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
       return Response.json({
         choices: [{ message: { content: JSON.stringify({ classification: visionMode === "ignore" ? "ignore" : "not_meal", is_meal: false, confidence: 0.9, meal_name: null, suggested_meal_type: null, notes: "A dog", reason: "Not food", burn_kcal: null, items: [] }) } }],
         usage: { prompt_tokens: 20, completion_tokens: 8, cost: 0.00002 },
+      });
+    }
+    if (visionMode === "priced_ignore") {
+      return Response.json({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              classification: "ignore",
+              is_meal: false,
+              confidence: 0.4,
+              meal_name: null,
+              suggested_meal_type: null,
+              notes: null,
+              reason: "Sealed bar, partial wrapper.",
+              burn_kcal: null,
+              items: [{ name: "Pumpkin pie protein bar", quantity: 1, unit: "bar", estimated_grams: 60, calories_kcal: 190, protein_g: 20, carbs_g: 22, fat_g: 8, confidence: 0.7 }],
+            }),
+          },
+        }],
+        usage: { prompt_tokens: 20, completion_tokens: 12, cost: 0.00002 },
       });
     }
     if (visionMode === "workout") {

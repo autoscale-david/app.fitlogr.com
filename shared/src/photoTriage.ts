@@ -14,12 +14,17 @@ export interface PhotoTriagePolicy {
   /** Takeout / container labels that warrant analysis when paired with a dining/table cue. */
   containerLabels: readonly string[];
   diningContextLabels: readonly string[];
+  /** Packaged single items (a bar, carton, nutrition label) sent for analysis on their own. */
+  packagedLabels: readonly string[];
+  packagedKeywords: readonly string[];
   /** A food label at or above this is food. */
   foodThreshold: number;
   /** A workout label at or above this is a workout. */
   workoutThreshold: number;
   /** Threshold for paired container + dining context cues. */
   containerPairThreshold: number;
+  /** A packaged-food label at or above this is sent for analysis without a table cue. */
+  packagedThreshold: number;
   /** A weaker food or workout label is uncertain rather than discarded. */
   uncertainThreshold: number;
   /** If the strongest label is below this, the photo is uncertain. */
@@ -29,7 +34,7 @@ export interface PhotoTriagePolicy {
 }
 
 export const PHOTO_TRIAGE_POLICY: PhotoTriagePolicy = {
-  version: "2026-11-29",
+  version: "2026-11-30",
   foodLabels: [
     "food",
     "meal",
@@ -132,9 +137,12 @@ export const PHOTO_TRIAGE_POLICY: PhotoTriagePolicy = {
   workoutKeywords: ["gym", "exercise", "treadmill", "dumbbell", "barbell", "workout", "elliptical", "stationary_bike", "display", "screen"],
   containerLabels: ["container", "carton", "box", "packaging", "tray", "wrapper"],
   diningContextLabels: ["table", "counter", "countertop", "dining", "restaurant", "cafe", "kitchen", "napkin", "tray"],
+  packagedLabels: ["container", "carton", "box", "packaging", "wrapper", "label", "packaged goods", "packaged_goods"],
+  packagedKeywords: ["packag", "wrapper", "barcode", "nutrition", "protein_bar", "snack_bar", "yogurt"],
   foodThreshold: 0.2,
   workoutThreshold: 0.3,
   containerPairThreshold: 0.25,
+  packagedThreshold: 0.15,
   uncertainThreshold: 0.05,
   lowConfidence: 0.3,
   sendUncertain: true,
@@ -147,6 +155,10 @@ export function triage(labels: readonly TriageLabel[], policy: PhotoTriagePolicy
   if (foodHit) return { verdict: "food", matched: [foodHit.id] };
   const workoutHit = workout.find((label) => label.confidence >= policy.workoutThreshold);
   if (workoutHit) return { verdict: "workout", matched: [workoutHit.id] };
+  const packagedHit = matching(labels, policy.packagedLabels, policy.packagedKeywords).find(
+    (label) => label.confidence >= policy.packagedThreshold,
+  );
+  if (packagedHit) return { verdict: "uncertain", matched: [packagedHit.id] };
   const containerHit = matching(labels, policy.containerLabels, []).find((label) => label.confidence >= policy.containerPairThreshold);
   const diningHit = matching(labels, policy.diningContextLabels, []).find((label) => label.confidence >= policy.containerPairThreshold);
   if (containerHit && diningHit) {

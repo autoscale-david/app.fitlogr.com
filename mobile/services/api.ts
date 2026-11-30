@@ -2,21 +2,9 @@ import Constants from "expo-constants";
 import type { AuthSessionResponse, AuthRefreshResponse, MeResponse, Settings, SyncChangesResponse } from "@fitlogr/shared";
 import { errorText, isTransportFailure, multipartJpeg, multipartJpegs } from "./photos/multipart";
 import { clearSession, readSession, saveSession } from "./session";
+import { ApiError, messageFromErrorPayload } from "./apiError";
 
-export class ApiError extends Error {
-  readonly status: number;
-  readonly code: string;
-  /** Seconds from the Retry-After header on a 429, when the server sent one. */
-  readonly retryAfterSeconds: number | null;
-
-  constructor(status: number, code: string, message: string, retryAfterSeconds: number | null = null) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.code = code;
-    this.retryAfterSeconds = retryAfterSeconds;
-  }
-}
+export { ApiError, isGenericServerMessage, messageFromErrorPayload } from "./apiError";
 
 function retryAfter(response: Response): number | null {
   const value = Number(response.headers.get("retry-after"));
@@ -122,12 +110,8 @@ async function send<T>(
   const payload = (await response.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
   if (!response.ok) {
     if (response.status === 401) throw new SessionExpired();
-    throw new ApiError(
-      response.status,
-      payload?.error?.code ?? "INTERNAL_ERROR",
-      payload?.error?.message ?? "Request failed",
-      retryAfter(response),
-    );
+    const parsed = messageFromErrorPayload(response.status, payload);
+    throw new ApiError(response.status, parsed.code, parsed.message, retryAfter(response));
   }
   return payload as T;
 }
@@ -193,12 +177,8 @@ async function sendBytes<T>(
   const payload = (await response.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
   if (!response.ok) {
     if (response.status === 401) throw new SessionExpired();
-    throw new ApiError(
-      response.status,
-      payload?.error?.code ?? "INTERNAL_ERROR",
-      payload?.error?.message ?? "Request failed",
-      retryAfter(response),
-    );
+    const parsed = messageFromErrorPayload(response.status, payload);
+    throw new ApiError(response.status, parsed.code, parsed.message, retryAfter(response));
   }
   return payload as T;
 }
@@ -234,12 +214,8 @@ async function sendForm<T>(path: string, form: FormData, retried: boolean): Prom
   const payload = (await response.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
   if (!response.ok) {
     if (response.status === 401) throw new SessionExpired();
-    throw new ApiError(
-      response.status,
-      payload?.error?.code ?? "INTERNAL_ERROR",
-      payload?.error?.message ?? "Request failed",
-      retryAfter(response),
-    );
+    const parsed = messageFromErrorPayload(response.status, payload);
+    throw new ApiError(response.status, parsed.code, parsed.message, retryAfter(response));
   }
   return payload as T;
 }

@@ -448,10 +448,11 @@ export function totalsFromVisionItems(items: readonly MealVisionItem[]): MacroTo
 }
 
 export function isConfirmedMeal(analysis: MealVision, forceMeal = false): boolean {
+  if (analysis.classification === "workout") return false;
   const calledMeal = analysis.classification === "meal" && analysis.is_meal;
   if (!calledMeal && !forceMeal) return false;
   if (analysis.confidence < PHOTO_LIMITS.mealConfidenceMin && !forceMeal) return false;
-  return analysis.items.length > 0 || forceMeal;
+  return analysis.items.some((item) => item.calories_kcal > 0);
 }
 
 export function atwaterWarning(items: readonly MealVisionItem[]): string | null {

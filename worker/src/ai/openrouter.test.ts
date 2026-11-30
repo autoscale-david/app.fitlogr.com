@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_VISION_FALLBACK,
   DEFAULT_VISION_MODEL,
+  FORCE_MEAL_INSTRUCTION,
+  PACKAGED_SERVING_RULE,
+  RETAIL_CONTEXT_RULE,
   analyzeMealGroupVision,
   analyzeMealVision,
+  composeVisionPrompt,
   modelJsonFromCompletion,
   visionCompletionInit,
   visionConfigFromEnv,
@@ -127,6 +131,36 @@ describe("openrouter vision", () => {
     expect(prompt).toContain('"workout"');
     expect(prompt).toContain('"ignore"');
     expect(prompt).toContain("calories, cal, or kcal");
+  });
+
+  it("logs one sealed protein bar and still ignores a grocery aisle", () => {
+    const single = composeVisionPrompt(1);
+    const group = composeVisionPrompt(3);
+    for (const prompt of [single, group]) {
+      expect(prompt).toContain(PACKAGED_SERVING_RULE);
+      expect(prompt).toContain(RETAIL_CONTEXT_RULE);
+      expect(prompt).toContain("protein bar");
+      expect(prompt).toContain("yogurt cup");
+      expect(prompt).toContain("nutrition label");
+      expect(prompt).toContain("shopping carts");
+      expect(prompt).not.toContain("unopened retail");
+      expect(prompt).not.toContain(FORCE_MEAL_INSTRUCTION);
+    }
+    expect(single).toContain("You classify one photo");
+    expect(group).toContain("Deduplicate dishes");
+  });
+
+  it("tells Analyze Now to estimate a borderline packaged serving", () => {
+    const forced = composeVisionPrompt(1, true);
+    expect(forced.startsWith(composeVisionPrompt(1))).toBe(true);
+    expect(forced).toContain(FORCE_MEAL_INSTRUCTION);
+    expect(forced).toContain("even when the case is borderline");
+    expect(forced).toContain("Do not answer \"ignore\" only because the package is unopened");
+    const init = visionCompletionInit(config, config.model, jpeg(), { forceMeal: true });
+    const body = JSON.parse(String(init.body));
+    expect(body.messages[0].content[0].text).toContain(FORCE_MEAL_INSTRUCTION);
+    const plain = JSON.parse(String(visionCompletionInit(config, config.model, jpeg()).body));
+    expect(plain.messages[0].content[0].text).not.toContain("The person asked to analyze this photo again");
   });
 
   it("accepts a console workout and an ignore photo", async () => {

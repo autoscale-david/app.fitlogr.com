@@ -178,6 +178,33 @@ describe("photo contracts", () => {
     expect(isConfirmedMeal(low, true)).toBe(true);
   });
 
+  it("does not invent a meal from an empty ignore, even when Analyze Now is forced", () => {
+    const empty = MealVisionSchema.parse({
+      classification: "ignore",
+      is_meal: false,
+      confidence: 0.9,
+      meal_name: null,
+      suggested_meal_type: null,
+      notes: null,
+      reason: "Unopened retail protein bar.",
+      items: [],
+    });
+    expect(isConfirmedMeal(empty, true)).toBe(false);
+
+    const priced = MealVisionSchema.parse({
+      classification: "ignore",
+      is_meal: false,
+      confidence: 0.4,
+      meal_name: null,
+      suggested_meal_type: null,
+      notes: null,
+      reason: "Sealed bar.",
+      items: [{ name: "Protein bar", quantity: 1, unit: "bar", estimated_grams: 60, calories_kcal: 190, protein_g: 20, carbs_g: 22, fat_g: 8, confidence: 0.7 }],
+    });
+    expect(isConfirmedMeal(priced)).toBe(false);
+    expect(isConfirmedMeal(priced, true)).toBe(true);
+  });
+
   it("flags a wild Atwater mismatch and accepts exclusion plus correction payloads", () => {
     const item = {
       name: "Oil",

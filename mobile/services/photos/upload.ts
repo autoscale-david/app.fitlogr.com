@@ -14,10 +14,10 @@ import {
   type PhotoSource,
 } from "@fitlogr/shared";
 import { ApiError, OfflineError, SessionExpired, api } from "../api";
+import { analysisErrorMessage } from "./analysisError";
 import { debugLog } from "../engine/debugLog";
 import { findLocalDuplicate } from "./dedup";
 import { findLoggedMealContext, type LoggedMealPhoto } from "./group";
-import { errorText } from "./multipart";
 import { deviceTimeZone, localDateISO } from "../dates";
 import { readMeal, readSetting, writeServerMeal, writeSetting, type MealItemRecord } from "../db";
 import { persistDisplayUri } from "../engine/thumbs";
@@ -334,7 +334,7 @@ export async function importPreparedPhoto(
       photoId: null,
       mealId: null,
     });
-    const message = error instanceof ApiError ? error.message : `The photo could not be sent. ${errorText(error)}`;
+    const message = analysisErrorMessage(error);
     await debugLog(db, {
       area: "analysis",
       message: "Photo did not become a meal",
@@ -897,7 +897,7 @@ async function groupFailure(db: SQLiteDatabase, fresh: readonly GroupPhotoInput[
     const message = "Agree to photo analysis before sending a meal photo.";
     return { kind: "consent", message, assets: fresh.map((photo) => ({ assetId: photo.assetId, result: { kind: "consent", message } })) };
   }
-  const message = error instanceof ApiError ? error.message : `The photo could not be sent. ${errorText(error)}`;
+  const message = analysisErrorMessage(error);
   for (const photo of fresh) {
     await remember(db, {
       assetId: photo.assetId,

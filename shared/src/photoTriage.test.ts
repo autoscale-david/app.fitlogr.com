@@ -25,6 +25,38 @@ describe("photo triage", () => {
     expect(sendsForAnalysis(result.verdict)).toBe(true);
   });
 
+  it("sends a wrapped bar labeled only as container and carton, including the 19% case", () => {
+    const quiet = triage([
+      { id: "container", confidence: 0.19 },
+      { id: "carton", confidence: 0.19 },
+    ]);
+    expect(quiet.verdict).toBe("uncertain");
+    expect(sendsForAnalysis(quiet.verdict)).toBe(true);
+
+    const confident = triage([
+      { id: "container", confidence: 0.8 },
+      { id: "carton", confidence: 0.7 },
+    ]);
+    expect(confident.verdict).toBe("uncertain");
+    expect(confident.matched).toContain("container");
+    expect(sendsForAnalysis(confident.verdict)).toBe(true);
+
+    for (const id of ["packaged goods", "label", "nutrition_facts", "wrapper", "yogurt_cup"]) {
+      const result = triage([{ id, confidence: 0.62 }]);
+      expect(result.verdict).toBe("uncertain");
+      expect(sendsForAnalysis(result.verdict)).toBe(true);
+    }
+  });
+
+  it("does not send a photo just because a container label is noise next to something else", () => {
+    const result = triage([
+      { id: "dog", confidence: 0.95 },
+      { id: "container", confidence: 0.1 },
+    ]);
+    expect(result.verdict).toBe("not_relevant");
+    expect(sendsForAnalysis(result.verdict)).toBe(false);
+  });
+
   it("treats takeout carton/container paired with table context as uncertain so it is analyzed", () => {
     const result = triage([
       { id: "container", confidence: 0.77 },
