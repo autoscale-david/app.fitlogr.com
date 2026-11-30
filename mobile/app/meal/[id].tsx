@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Ionicons } from "@expo/vector-icons";
 import * as Crypto from "expo-crypto";
 import {
   applyCalorieMultiplier,
+  applyExactCalories,
   applyMacroSplit,
   formatKcal,
   fractionsFromGrams,
@@ -15,7 +15,7 @@ import {
   scaledQuantity,
   type MacroFractions,
 } from "@fitlogr/shared";
-import { CalorieMultiplierSlider, MacroSplitSlider } from "../../components/MealSliders";
+import { FoodEditCard } from "../../components/FoodEditCard";
 import { MealPhoto } from "../../components/MealPhoto";
 import type { MealItemRecord, MealRecord } from "../../services/db";
 import { atLocalTime, formatHeading, localDateISO } from "../../services/dates";
@@ -47,7 +47,6 @@ interface FoodDraft {
   base: MacroBase;
   fractions: MacroFractions;
   splitEdited: boolean;
-  loadedEdited: boolean;
 }
 
 const ITEM_ID = /^[A-Za-z0-9_-]{8,80}$/;
@@ -70,7 +69,10 @@ export default function MealScreen() {
   const [localDate, setLocalDate] = useState(rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : localDateISO());
   const [eatenAt, setEatenAt] = useState<string | null>(null);
   const [draggingSlider, setDraggingSlider] = useState(false);
+  const [swipingRow, setSwipingRow] = useState(false);
+  const [activeSwipeId, setActiveSwipeId] = useState<string | null>(null);
   const dragCount = useRef(0);
+  const swipeCount = useRef(0);
 
   useEffect(() => {
     if (creating || !mealId) return;
@@ -95,11 +97,17 @@ export default function MealScreen() {
 
   const totals = rollupMealTotals(items);
   const hasContent = name.trim() !== "" || totals.caloriesKcal > 0 || items.some((item) => item.name.trim() !== "");
-  const canSave = !saving && ready && items.length > 0 && (!creating || hasContent);
+  const canSave = !saving && ready && (!creating || hasContent);
 
   function onDragChange(active: boolean) {
     dragCount.current = Math.max(0, dragCount.current + (active ? 1 : -1));
     setDraggingSlider(dragCount.current > 0);
+    if (active) setActiveSwipeId(null);
+  }
+
+  function onSwipeLock(active: boolean) {
+    swipeCount.current = Math.max(0, swipeCount.current + (active ? 1 : -1));
+    setSwipingRow(swipeCount.current > 0);
   }
 
   function updateItem(id: string, patch: (item: FoodDraft) => FoodDraft) {
@@ -111,6 +119,17 @@ export default function MealScreen() {
       const open = id in current ? current[id] : index === 0;
       return { ...current, [id]: !open };
     });
+  }
+
+  function deleteItem(id: string) {
+    setItems((current) => current.filter((item) => item.id !== id));
+    setOpenIds((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    setActiveSwipeId((current) => (current === id ? null : current));
   }
 
   async function save() {
@@ -175,7 +194,7 @@ export default function MealScreen() {
       contentContainerStyle={{ paddingTop: insets.top + 12, paddingHorizontal: 16, paddingBottom: insets.bottom + 28 }}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
-      scrollEnabled={!draggingSlider}
+      scrollEnabled={!draggingSlider && !swipingRow}
       automaticallyAdjustKeyboardInsets
     >
       <View style={styles.header}>
@@ -214,18 +233,24 @@ export default function MealScreen() {
           </View>
           <Text style={styles.section}>Foods</Text>
           {items.map((item, index) => (
-            <FoodCard
+            <FoodEditCard
               key={item.id}
               item={item}
               expanded={item.id in openIds ? openIds[item.id] : index === 0}
               aiMeal={aiMeal}
+              activeSwipeId={activeSwipeId}
               onToggle={() => toggle(item.id, index)}
               onName={(value) => updateItem(item.id, (current) => ({ ...current, name: value }))}
+              onDelete={() => deleteItem(item.id)}
               onMultiplier={(multiplier) => updateItem(item.id, (current) => withMultiplier(current, multiplier))}
               onSplit={(left, right) => updateItem(item.id, (current) => withSplit(current, left, right))}
+              onExactCalories={(calories) => updateItem(item.id, (current) => withExactCalories(current, calories))}
               onDragChange={onDragChange}
+              onSwipeLock={onSwipeLock}
+              onSwipeOpen={setActiveSwipeId}
             />
           ))}
+          {items.length === 0 ? <Text style={styles.emptyFoods}>No foods in this meal.</Text> : null}
           {creating && !canSave && !saving ? <Text style={styles.hint}>Enter a name or calories to save.</Text> : null}
           {creating ? null : (
             <Pressable style={styles.delete} onPress={remove} accessibilityRole="button" accessibilityLabel={removeAction.buttonLabel}>
@@ -238,128 +263,27 @@ export default function MealScreen() {
   );
 }
 
-function FoodCard({
-  item,
-  expanded,
-  aiMeal,
-  onToggle,
-  onName,
-  onMultiplier,
-  onSplit,
-  onDragChange,
-}: {
-  item: FoodDraft;
-  expanded: boolean;
-  aiMeal: boolean;
-  onToggle: () => void;
-  onName: (value: string) => void;
-  onMultiplier: (multiplier: number) => void;
-  onSplit: (left: number, right: number) => void;
-  onDragChange: (dragging: boolean) => void;
-}) {
-  const status = itemStatus(item, aiMeal);
-  const kcal = `${formatKcal(item.caloriesKcal)} kcal`;
-  return (
-    <View style={styles.card}>
-      {expanded ? (
-        <View style={styles.expandedHeader}>
-          <TextInput
-            value={item.name}
-            onChangeText={onName}
-            placeholder="Food"
-            placeholderTextColor={colors.faint}
-            style={styles.foodInput}
-            multiline
-            maxLength={120}
-            accessibilityLabel="Food name"
-          />
-          {status ? <EstimatePill status={status} /> : null}
-          <Pressable onPress={onToggle} hitSlop={10} style={styles.chevronHit} accessibilityRole="button" accessibilityLabel="Collapse food">
-            <Ionicons name="chevron-up" size={18} color={colors.muted} />
-          </Pressable>
-        </View>
-      ) : (
-        <Pressable onPress={onToggle} style={styles.collapsed} accessibilityRole="button" accessibilityLabel="Expand food" accessibilityState={{ expanded: false }}>
-          <View style={styles.collapsedLeft}>
-            <Text style={styles.foodName} numberOfLines={1}>
-              {item.name.trim() || "Food"}
-            </Text>
-            {status ? <EstimatePill status={status} /> : null}
-          </View>
-          <View style={styles.collapsedKcal}>
-            <Text style={styles.kcal} numberOfLines={1}>
-              {kcal}
-            </Text>
-            <MiniBar fractions={item.fractions} />
-          </View>
-          <Ionicons name="chevron-down" size={18} color={colors.muted} />
-        </Pressable>
-      )}
-      {expanded ? (
-        <>
-          <CalorieMultiplierSlider
-            baselineKcal={item.base.caloriesKcal}
-            caloriesKcal={item.caloriesKcal}
-            onChange={onMultiplier}
-            onDragChange={onDragChange}
-          />
-          <MacroSplitSlider
-            caloriesKcal={item.caloriesKcal}
-            fractions={item.fractions}
-            proteinG={item.proteinG}
-            carbsG={item.carbsG}
-            fatG={item.fatG}
-            onChange={onSplit}
-            onDragChange={onDragChange}
-          />
-        </>
-      ) : null}
-    </View>
-  );
-}
-
-function EstimatePill({ status }: { status: "ai" | "edited" }) {
-  const ai = status === "ai";
-  return (
-    <View style={[styles.pill, ai ? styles.pillAi : styles.pillEdited]}>
-      <Text style={[styles.pillText, ai ? styles.pillTextAi : styles.pillTextEdited]}>{ai ? "AI estimate" : "Edited"}</Text>
-    </View>
-  );
-}
-
-function MiniBar({ fractions }: { fractions: MacroFractions }) {
-  const segments = [
-    { share: fractions.protein, color: colors.protein },
-    { share: fractions.carbs, color: colors.carbs },
-    { share: fractions.fat, color: colors.fat },
-  ];
-  return (
-    <View style={styles.miniTrack}>
-      {segments.map((segment) =>
-        segment.share > 0.001 ? <View key={segment.color} style={{ flex: segment.share, backgroundColor: segment.color }} /> : null,
-      )}
-    </View>
-  );
-}
-
-function itemStatus(item: FoodDraft, aiMeal: boolean): "ai" | "edited" | null {
-  const changed = item.loadedEdited || item.splitEdited || item.name.trim() !== item.originalName.trim() || !sameAmounts(item);
-  if (changed) return "edited";
-  if (aiMeal) return "ai";
-  return null;
-}
-
-function sameAmounts(item: FoodDraft): boolean {
-  return (
-    round1(item.caloriesKcal) === round1(item.base.caloriesKcal) &&
-    round1(item.proteinG) === round1(item.base.proteinG) &&
-    round1(item.carbsG) === round1(item.base.carbsG) &&
-    round1(item.fatG) === round1(item.base.fatG)
-  );
-}
-
 function withMultiplier(item: FoodDraft, multiplier: number): FoodDraft {
   const next = applyCalorieMultiplier(item.base, multiplier, item.fractions, item.splitEdited);
+  return {
+    ...item,
+    caloriesKcal: next.caloriesKcal,
+    proteinG: next.proteinG,
+    carbsG: next.carbsG,
+    fatG: next.fatG,
+    quantity: scaledQuantity(item.base.quantity, item.base.caloriesKcal, next.caloriesKcal),
+    estimatedGrams: scaledGrams(item.base.estimatedGrams, item.base.caloriesKcal, next.caloriesKcal),
+  };
+}
+
+function withExactCalories(item: FoodDraft, caloriesKcal: number): FoodDraft {
+  const next = applyExactCalories(
+    item.base,
+    { caloriesKcal: item.caloriesKcal, proteinG: item.proteinG, carbsG: item.carbsG, fatG: item.fatG },
+    caloriesKcal,
+    item.fractions,
+    item.splitEdited,
+  );
   return {
     ...item,
     caloriesKcal: next.caloriesKcal,
@@ -452,7 +376,6 @@ function toDraft(item: {
     },
     fractions: fractionsFromGrams(item.proteinG, item.carbsG, item.fatG),
     splitEdited: false,
-    loadedEdited: item.isUserEdited,
   };
 }
 
@@ -505,22 +428,7 @@ const styles = StyleSheet.create({
   },
   total: { color: colors.muted, fontSize: 16, fontWeight: "600", marginTop: 10 },
   section: { color: colors.muted, fontSize: 16, fontWeight: "700", marginTop: 26, marginBottom: 2 },
-  card: { marginTop: 10, backgroundColor: "#17191B", borderRadius: 22, paddingHorizontal: 16, paddingVertical: 14 },
-  expandedHeader: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
-  foodInput: { flex: 1, color: colors.text, fontSize: 18, lineHeight: 24, fontWeight: "700", padding: 0, margin: 0, textAlignVertical: "top" },
-  chevronHit: { paddingTop: 3 },
-  collapsed: { flexDirection: "row", alignItems: "center", gap: 10 },
-  collapsedLeft: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 },
-  foodName: { flexShrink: 1, color: colors.text, fontSize: 17, fontWeight: "700" },
-  collapsedKcal: { alignItems: "flex-end", gap: 6 },
-  kcal: { color: colors.text, fontSize: 16, fontWeight: "800" },
-  miniTrack: { width: 68, height: 5, borderRadius: 3, overflow: "hidden", flexDirection: "row", backgroundColor: "#2A2D31" },
-  pill: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3, flexShrink: 0 },
-  pillAi: { backgroundColor: "#143226" },
-  pillEdited: { backgroundColor: "#2A2D31" },
-  pillText: { fontSize: 12, fontWeight: "700" },
-  pillTextAi: { color: colors.green },
-  pillTextEdited: { color: colors.muted },
+  emptyFoods: { color: colors.muted, marginTop: 12, fontSize: 15 },
   hint: { color: colors.muted, textAlign: "center", marginTop: 14, fontSize: 13 },
   delete: { marginTop: 28, alignItems: "center", paddingVertical: 12 },
   deleteText: { color: colors.fat, fontWeight: "700", fontSize: 16 },

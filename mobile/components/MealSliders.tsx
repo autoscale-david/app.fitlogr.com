@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { PanResponder, StyleSheet, Text, View, type LayoutChangeEvent, type PanResponderInstance } from "react-native";
+import { useEffect, useId, useRef, useState } from "react";
+import { InputAccessoryView, Keyboard, PanResponder, Platform, Pressable, StyleSheet, Text, TextInput, View, type LayoutChangeEvent, type PanResponderInstance } from "react-native";
 import {
   CALORIE_MULTIPLIER_TICKS,
   clamp01,
@@ -104,13 +104,20 @@ export function CalorieMultiplierSlider({
   baselineKcal,
   caloriesKcal,
   onChange,
+  onExactCalories,
   onDragChange,
 }: {
   baselineKcal: number;
   caloriesKcal: number;
   onChange: (multiplier: number) => void;
+  onExactCalories: (caloriesKcal: number) => void;
   onDragChange: (dragging: boolean) => void;
 }) {
+  const accessoryId = useId().replace(/:/g, "");
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const draftRef = useRef("");
+  const originKcal = useRef(caloriesKcal);
   const [dragPosition, setDragPosition] = useState<number | null>(null);
   const widthRef = useRef(1);
   const resting = multiplierToPosition(multiplierForCalories(baselineKcal, caloriesKcal));
@@ -141,26 +148,83 @@ export function CalorieMultiplierSlider({
     onChange(snapMultiplier(positionToMultiplier(clamp01(current + direction * 0.05))));
   }
 
+  function beginTyping() {
+    originKcal.current = caloriesKcal;
+    const shown = formatKcal(caloriesKcal);
+    draftRef.current = shown;
+    setDraft(shown);
+    setEditing(true);
+  }
+
+  function applyDigits(value: string) {
+    const cleaned = value.replace(/\D/g, "").slice(0, 5);
+    const shown = cleaned !== "" && Number(cleaned) > 20000 ? "20000" : cleaned;
+    draftRef.current = shown;
+    setDraft(shown);
+    onExactCalories(shown === "" ? originKcal.current : Number(shown));
+  }
+
+  function finishTyping() {
+    const shown = draftRef.current;
+    onExactCalories(shown === "" ? originKcal.current : Number(shown));
+    setEditing(false);
+  }
+
   return (
-    <View
-      style={styles.block}
-      accessible
-      accessibilityRole="adjustable"
-      accessibilityLabel={`Calories, ${formatKcal(caloriesKcal)} kcal`}
-      accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
-      onAccessibilityAction={(event) => {
-        if (event.nativeEvent.actionName === "increment") step(1);
-        if (event.nativeEvent.actionName === "decrement") step(-1);
-      }}
-    >
+    <View style={styles.block}>
       <View style={styles.row}>
         <Text style={styles.rowLabel}>Calories</Text>
-        <Text style={styles.rowValue}>{formatKcal(caloriesKcal)} kcal</Text>
+        {editing ? (
+          <View style={styles.kcalEdit}>
+            <TextInput
+              value={draft}
+              onChangeText={applyDigits}
+              onBlur={finishTyping}
+              onSubmitEditing={() => Keyboard.dismiss()}
+              keyboardType="number-pad"
+              inputMode="numeric"
+              autoFocus
+              selectTextOnFocus
+              blurOnSubmit
+              maxLength={5}
+              inputAccessoryViewID={Platform.OS === "ios" ? accessoryId : undefined}
+              style={styles.kcalInput}
+              accessibilityLabel="Calories"
+            />
+            <Text style={styles.kcalSuffix}>kcal</Text>
+          </View>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${formatKcal(caloriesKcal)} calories, edit number`}
+            hitSlop={8}
+            onPress={beginTyping}
+          >
+            <Text style={styles.rowValue}>{formatKcal(caloriesKcal)} kcal</Text>
+          </Pressable>
+        )}
       </View>
+      {editing && Platform.OS === "ios" ? (
+        <InputAccessoryView nativeID={accessoryId}>
+          <View style={styles.accessory}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Done" onPress={() => Keyboard.dismiss()}>
+              <Text style={styles.accessoryDone}>Done</Text>
+            </Pressable>
+          </View>
+        </InputAccessoryView>
+      ) : null}
       <View
         style={styles.trackTouch}
         onLayout={onLayout}
         collapsable={false}
+        accessible
+        accessibilityRole="adjustable"
+        accessibilityLabel={`Calorie multiplier, ${formatKcal(caloriesKcal)} kcal`}
+        accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+        onAccessibilityAction={(event) => {
+          if (event.nativeEvent.actionName === "increment") step(1);
+          if (event.nativeEvent.actionName === "decrement") step(-1);
+        }}
         hitSlop={{ top: 8, bottom: 10, left: 4, right: 4 }}
         {...panHandlers}
       >
@@ -350,6 +414,18 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", gap: 12 },
   rowLabel: { color: colors.text, fontSize: 16, fontWeight: "500" },
   rowValue: { color: colors.text, fontSize: 20, fontWeight: "800" },
+  kcalEdit: { flexDirection: "row", alignItems: "baseline", gap: 4 },
+  kcalInput: {
+    minWidth: 48,
+    padding: 0,
+    color: colors.text,
+    fontSize: 20,
+    fontWeight: "800",
+    textAlign: "right",
+  },
+  kcalSuffix: { color: colors.text, fontSize: 20, fontWeight: "800" },
+  accessory: { alignItems: "flex-end", backgroundColor: colors.card, borderTopColor: colors.cardBorder, borderTopWidth: 1, paddingHorizontal: 16, paddingVertical: 10 },
+  accessoryDone: { color: colors.green, fontSize: 17, fontWeight: "700" },
   locks: { color: colors.muted, fontSize: 14, fontWeight: "500" },
   trackTouch: { height: 44, marginTop: 6, justifyContent: "center" },
   track: { height: 8, borderRadius: 4, backgroundColor: "#2C3138", overflow: "hidden" },

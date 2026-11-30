@@ -290,6 +290,72 @@ export function scaledQuantity(baseQuantity: number, baselineKcal: number, calor
   return clamp(scaled, 0.01, 1000);
 }
 
+function roundedKcal(value: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.round(value);
+}
+
+function roundedGrams(value: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.round(value * 10) / 10;
+}
+
+/** True when the editor would show the same kcal and grams. Display rounding is not a change. */
+export function displayedMacrosMatch(current: MacroAmounts, baseline: MacroAmounts): boolean {
+  return (
+    roundedKcal(current.caloriesKcal) === roundedKcal(baseline.caloriesKcal) &&
+    roundedGrams(current.proteinG) === roundedGrams(baseline.proteinG) &&
+    roundedGrams(current.carbsG) === roundedGrams(baseline.carbsG) &&
+    roundedGrams(current.fatG) === roundedGrams(baseline.fatG)
+  );
+}
+
+/** Edited only after the name or the displayed macros actually diverge from the loaded item. */
+export function foodItemEdited(name: string, originalName: string, current: MacroAmounts, baseline: MacroAmounts): boolean {
+  if (name.trim() !== originalName.trim()) return true;
+  return !displayedMacrosMatch(current, baseline);
+}
+
+/** Keep a typed name. An empty entry leaves the previous non-empty name in place. */
+export function commitFoodName(existing: string, entered: string): string {
+  const next = entered.trim().slice(0, 120);
+  if (next) return next;
+  return existing.trim().slice(0, 120);
+}
+
+/**
+ * Type an exact calorie count. Grams follow the locked split.
+ * 0 kcal clears the grams. A value outside 0.5x–2.0x is kept as typed;
+ * the slider thumb clamps separately via `multiplierForCalories`.
+ */
+export function applyExactCalories(
+  baseline: MacroAmounts,
+  current: MacroAmounts,
+  enteredKcal: number,
+  fractions: MacroFractions,
+  splitEdited: boolean,
+): MacroAmounts {
+  const calories = clamp(roundedKcal(enteredKcal), 0, MAX_ITEM_KCAL);
+  if (calories === roundedKcal(current.caloriesKcal)) {
+    return {
+      caloriesKcal: finiteMacro(current.caloriesKcal),
+      proteinG: finiteMacro(current.proteinG),
+      carbsG: finiteMacro(current.carbsG),
+      fatG: finiteMacro(current.fatG),
+    };
+  }
+  if (calories === 0) return { caloriesKcal: 0, proteinG: 0, carbsG: 0, fatG: 0 };
+  if (!splitEdited && calories === roundedKcal(baseline.caloriesKcal)) {
+    return {
+      caloriesKcal: finiteNonNegative(baseline.caloriesKcal),
+      proteinG: finiteMacro(baseline.proteinG),
+      carbsG: finiteMacro(baseline.carbsG),
+      fatG: finiteMacro(baseline.fatG),
+    };
+  }
+  return { caloriesKcal: calories, ...gramsFromLockedCalories(calories, fractions) };
+}
+
 export function scaledGrams(baseGrams: number | null, baselineKcal: number, caloriesKcal: number): number | null {
   if (baseGrams == null || !Number.isFinite(baseGrams) || baseGrams <= 0) return null;
   const stored = finiteNonNegative(baselineKcal);

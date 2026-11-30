@@ -5,7 +5,10 @@ import {
   MAX_ITEM_KCAL,
   MAX_MACRO_G,
   applyCalorieMultiplier,
+  applyExactCalories,
   applyMacroSplit,
+  commitFoodName,
+  foodItemEdited,
   caloriesForMultiplier,
   fractionsFromGrams,
   fractionsFromThumbs,
@@ -249,6 +252,55 @@ describe("meal total rollup", () => {
     ]);
     expect(total.caloriesKcal).toBe(80);
     expect(total.caloriesKcal).toBeGreaterThan(0);
+  });
+});
+
+describe("exact calorie entry", () => {
+  const ramen = { caloriesKcal: 470, proteinG: 34, carbsG: 55, fatG: 13 };
+  const split = fractionsFromGrams(34, 55, 13);
+
+  it("recalculates grams from the locked split and keeps a typed value outside 0.5x–2.0x", () => {
+    const doubled = applyExactCalories(ramen, ramen, 940, split, false);
+    expect(doubled.caloriesKcal).toBe(940);
+    expect(doubled).toEqual({ caloriesKcal: 940, ...gramsFromLockedCalories(940, split) });
+    expect(multiplierForCalories(470, doubled.caloriesKcal)).toBeLessThanOrEqual(2);
+
+    const above = applyExactCalories(ramen, ramen, 2000, split, false);
+    expect(above.caloriesKcal).toBe(2000);
+    expect(multiplierForCalories(470, above.caloriesKcal)).toBe(2);
+    expect(above.proteinG).toBe(gramsFromLockedCalories(2000, split).proteinG);
+
+    const below = applyExactCalories(ramen, ramen, 10, split, false);
+    expect(below.caloriesKcal).toBe(10);
+    expect(multiplierForCalories(470, below.caloriesKcal)).toBe(0.5);
+  });
+
+  it("clears grams at 0 kcal and does not treat display rounding as an edit", () => {
+    expect(applyExactCalories(ramen, ramen, 0, split, false)).toEqual({ caloriesKcal: 0, proteinG: 0, carbsG: 0, fatG: 0 });
+    expect(applyExactCalories(ramen, ramen, Number.NaN, split, false).caloriesKcal).toBe(0);
+
+    const stored = { caloriesKcal: 470.4, proteinG: 33.6, carbsG: 54.6, fatG: 12.6 };
+    expect(foodItemEdited("Seafood Ramen (large)", "Seafood Ramen (large)", stored, stored)).toBe(false);
+    expect(foodItemEdited("Seafood Ramen (large)", "Seafood Ramen (large)", { ...stored, caloriesKcal: 470 }, stored)).toBe(false);
+    expect(foodItemEdited("Seafood Ramen (large)", "Seafood Ramen (large)", ramen, ramen)).toBe(false);
+    expect(foodItemEdited("Seafood Ramen (large)", "  Seafood Ramen (large)  ", ramen, ramen)).toBe(false);
+    expect(foodItemEdited("Seafood Ramen", "Seafood Ramen (large)", ramen, ramen)).toBe(true);
+    expect(foodItemEdited("Seafood Ramen (large)", "Seafood Ramen (large)", { ...ramen, caloriesKcal: 500 }, ramen)).toBe(true);
+    expect(foodItemEdited("Seafood Ramen (large)", "Seafood Ramen (large)", { ...ramen, proteinG: 40 }, ramen)).toBe(true);
+    expect(foodItemEdited("Seafood Ramen (large)", "Seafood Ramen (large)", { ...ramen, proteinG: 33.64 }, { ...ramen, proteinG: 33.6 })).toBe(false);
+    expect(foodItemEdited("Seafood Ramen (large)", "Seafood Ramen (large)", { ...ramen, proteinG: 34 }, { ...ramen, proteinG: 33.6 })).toBe(true);
+    expect(applyExactCalories(ramen, ramen, 472, split, false).caloriesKcal).toBe(472);
+    expect(applyExactCalories(stored, stored, 470, split, false)).toEqual(stored);
+    expect(commitFoodName("Seafood Ramen (large)", "   ")).toBe("Seafood Ramen (large)");
+    expect(commitFoodName("Seafood Ramen (large)", "  Ramen bowl  ")).toBe("Ramen bowl");
+  });
+
+  it("restores the loaded macros when the typed kcal matches the baseline and the split is unchanged", () => {
+    const changed = { caloriesKcal: 600, proteinG: 40, carbsG: 70, fatG: 16 };
+    expect(applyExactCalories(ramen, changed, 470, split, false)).toEqual(ramen);
+    const resplit = applyExactCalories(ramen, changed, 470, { protein: 0.5, carbs: 0.25, fat: 0.25 }, true);
+    expect(resplit.caloriesKcal).toBe(470);
+    expect(resplit.proteinG).toBe(Math.round((470 * 0.5) / 4));
   });
 });
 
