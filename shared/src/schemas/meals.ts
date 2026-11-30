@@ -77,7 +77,14 @@ export const MealSchema = z.object({
   created_at: z.string(),
   updated_at: z.string(),
   deleted_at: z.string().nullable(),
+  /** Primary photo. Older clients read only this. */
   photo_id: z.string().nullable(),
+  /** Every photo on the meal, primary first. Missing on older payloads, so it defaults to empty and callers fall back to `photo_id`. */
+  photo_ids: z.array(z.string()).default([]),
+  /** Primary display URL when one is already known. Null when the photo still has to be resolved from `photo_id`. */
+  photo_url: z.string().nullable().default(null),
+  /** Display URLs in the same order as `photo_ids`. Empty when only ids are stored. */
+  photo_urls: z.array(z.string()).default([]),
   items: z.array(MealItemSchema),
 });
 export type Meal = z.infer<typeof MealSchema>;

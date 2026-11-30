@@ -8,6 +8,13 @@ describe("mealRemoveAction", () => {
     expect(action.buttonLabel).toBe("Exclude");
     expect(action.confirmTitle).toBe("Exclude meal");
     expect(action.confirmButtonLabel).toBe("Exclude");
+    expect(action.confirmMessage).toBe("Remove this meal and exclude its photo so scanning won't re-add it?");
+  });
+
+  it("mentions every photo when the meal has more than one", () => {
+    const action = mealRemoveAction({ photoId: "photo-123", photoCount: 2 });
+    expect(action.kind).toBe("exclude");
+    expect(action.confirmMessage).toBe("Remove this meal and exclude its photos so scanning won't re-add them?");
   });
 
   it("returns Delete for manually added meals without a photoId", () => {

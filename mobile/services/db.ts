@@ -67,6 +67,10 @@ export interface MealRecord {
   fatG: number;
   badge: "ai" | "edited";
   photoId?: string | null;
+  /** Remote photo ids, primary first. */
+  photoIds?: string[];
+  /** Local display URIs in the same order as `photoIds`, when this phone has the files. */
+  photoUrls?: string[];
   items?: MealItemRecord[];
 }
 
@@ -191,6 +195,8 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
     "ALTER TABLE meals ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE meals ADD COLUMN pending_create INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE meals ADD COLUMN photo_id TEXT",
+    "ALTER TABLE meals ADD COLUMN photo_ids_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE meals ADD COLUMN photo_urls_json TEXT NOT NULL DEFAULT '[]'",
     "ALTER TABLE meal_items ADD COLUMN estimated_grams REAL",
     "ALTER TABLE meal_items ADD COLUMN is_user_edited INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE weights ADD COLUMN source_record_id TEXT",
@@ -331,12 +337,14 @@ export async function writeGoals(db: SQLiteDatabase, goals: Goals, options: { se
 
 export async function loadDay(db: SQLiteDatabase, localDate: string): Promise<DayLog> {
   const day = calendarDay(localDate) || localDate;
-  const meals = await db.getAllAsync<MealRecord>(
+  const mealRows = await db.getAllAsync<MealRecord & { photoIdsJson: string | null; photoUrlsJson: string | null }>(
     `SELECT id, substr(local_date, 1, 10) as localDate, name, eaten_at as eatenAt, calories_kcal as caloriesKcal,
-            protein_g as proteinG, carbs_g as carbsG, fat_g as fatG, badge, photo_id as photoId
+            protein_g as proteinG, carbs_g as carbsG, fat_g as fatG, badge, photo_id as photoId,
+            photo_ids_json as photoIdsJson, photo_urls_json as photoUrlsJson
      FROM meals WHERE substr(local_date, 1, 10) = ? ORDER BY eaten_at`,
     day,
   );
+  const meals = mealRows.map(withPhotoArrays);
   const workouts = await db.getAllAsync<WorkoutRecord>(
     `SELECT id, substr(local_date, 1, 10) as localDate, name, start_time as startTime, calories_kcal as caloriesKcal,
             duration_min as durationMin, source
@@ -646,16 +654,17 @@ export async function enterDemoMode(db: SQLiteDatabase): Promise<void> {
 }
 
 export async function readMeal(db: SQLiteDatabase, id: string): Promise<(MealRecord & { pendingCreate: boolean }) | null> {
-  const row = await db.getFirstAsync<MealRecord & { pendingCreate: number }>(
+  const row = await db.getFirstAsync<MealRecord & { pendingCreate: number; photoIdsJson: string | null; photoUrlsJson: string | null }>(
     `SELECT id, local_date as localDate, name, eaten_at as eatenAt, calories_kcal as caloriesKcal,
             protein_g as proteinG, carbs_g as carbsG, fat_g as fatG, badge, photo_id as photoId,
+            photo_ids_json as photoIdsJson, photo_urls_json as photoUrlsJson,
             pending_create as pendingCreate
      FROM meals WHERE id = ?`,
     id,
   );
   if (!row) return null;
   const items = await readMealItems(db, id);
-  return { ...row, pendingCreate: Boolean(row.pendingCreate), items };
+  return { ...withPhotoArrays(row), pendingCreate: Boolean(row.pendingCreate), items };
 }
 
 export async function readMealItems(db: SQLiteDatabase, mealId: string): Promise<MealItemRecord[]> {
@@ -734,8 +743,8 @@ export async function writeServerMeal(
   await db.runAsync(
     `INSERT INTO meals (
        id, local_date, name, eaten_at, calories_kcal, protein_g, carbs_g, fat_g, badge,
-       meal_type, timezone, is_user_edited, updated_at, pending_create, photo_id
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+       meal_type, timezone, is_user_edited, updated_at, pending_create, photo_id, photo_ids_json, photo_urls_json
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        local_date = excluded.local_date,
        name = excluded.name,
@@ -750,7 +759,9 @@ export async function writeServerMeal(
        is_user_edited = excluded.is_user_edited,
        updated_at = excluded.updated_at,
        pending_create = 0,
-       photo_id = excluded.photo_id`,
+       photo_id = excluded.photo_id,
+       photo_ids_json = CASE WHEN ? = 1 THEN excluded.photo_ids_json ELSE meals.photo_ids_json END,
+       photo_urls_json = CASE WHEN ? = 1 THEN excluded.photo_urls_json ELSE meals.photo_urls_json END`,
     meal.id,
     day,
     meal.name,
@@ -765,8 +776,48 @@ export async function writeServerMeal(
     meal.isUserEdited ? 1 : 0,
     updatedAt,
     meal.photoId ?? null,
+    meal.photoIds ? JSON.stringify(meal.photoIds) : "[]",
+    meal.photoUrls ? JSON.stringify(meal.photoUrls) : "[]",
+    meal.photoIds ? 1 : 0,
+    meal.photoUrls ? 1 : 0,
   );
   if (meal.items) await replaceMealItems(db, meal.id, meal.items);
+}
+
+/** Marks every photo linked to a meal so a scan does not log those pictures again. */
+export async function markMealPhotosExcluded(db: SQLiteDatabase, mealId: string, photoIds: readonly string[] = []): Promise<void> {
+  const now = new Date().toISOString();
+  await db.runAsync(
+    `UPDATE local_media_assets SET scan_status = 'excluded', meal_id = NULL, updated_at = ? WHERE meal_id = ?`,
+    now,
+    mealId,
+  );
+  for (const photoId of photoIds) {
+    if (!photoId) continue;
+    await db.runAsync(
+      `UPDATE local_media_assets SET scan_status = 'excluded', meal_id = NULL, updated_at = ? WHERE remote_photo_id = ?`,
+      now,
+      photoId,
+    );
+  }
+}
+
+function withPhotoArrays<T extends { photoIdsJson?: string | null; photoUrlsJson?: string | null }>(row: T): Omit<T, "photoIdsJson" | "photoUrlsJson"> & {
+  photoIds: string[];
+  photoUrls: string[];
+} {
+  const { photoIdsJson, photoUrlsJson, ...meal } = row;
+  return { ...meal, photoIds: parseStringArray(photoIdsJson), photoUrls: parseStringArray(photoUrlsJson) };
+}
+
+function parseStringArray(value: string | null | undefined): string[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+  } catch {
+    return [];
+  }
 }
 
 async function replaceMealItems(db: SQLiteDatabase, mealId: string, items: MealItemRecord[]): Promise<void> {

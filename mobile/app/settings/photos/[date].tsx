@@ -78,7 +78,7 @@ export default function PhotoDayScreen() {
                   : result.kind === "offline" || result.kind === "error"
                     ? "error"
                     : row.aiState;
-      const thumb = result.kind === "meal" && result.mealId ? await copyMealThumb(prepared.uri, result.mealId) : null;
+      const thumb = result.kind === "meal" && result.mealId ? await copyMealThumb(prepared.uri, result.mealId, result.thumbVariant) : null;
       await db.runAsync(
         `UPDATE local_media_assets
          SET scan_status = ?,

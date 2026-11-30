@@ -16,7 +16,7 @@ import {
   type MacroFractions,
 } from "@fitlogr/shared";
 import { FoodEditCard } from "../../components/FoodEditCard";
-import { MealPhoto } from "../../components/MealPhoto";
+import { MealPhoto, MealPhotoGallery } from "../../components/MealPhoto";
 import type { MealItemRecord, MealRecord } from "../../services/db";
 import { atLocalTime, formatHeading, localDateISO } from "../../services/dates";
 import { randomUuid } from "../../services/encoding";
@@ -64,6 +64,7 @@ export default function MealScreen() {
   const [items, setItems] = useState<FoodDraft[]>(() => (creating ? [blankDraft()] : []));
   const [openIds, setOpenIds] = useState<Record<string, boolean>>({});
   const [photoId, setPhotoId] = useState<string | null>(null);
+  const [photoIds, setPhotoIds] = useState<string[]>([]);
   const [aiMeal, setAiMeal] = useState(false);
   const [pendingCreate, setPendingCreate] = useState(creating);
   const [ready, setReady] = useState(creating);
@@ -84,6 +85,7 @@ export default function MealScreen() {
       setName(meal.name);
       setItems(draftsForMeal(meal, mealId));
       setPhotoId(meal.photoId ?? null);
+      setPhotoIds(meal.photoIds?.length ? meal.photoIds : meal.photoId ? [meal.photoId] : []);
       setAiMeal(meal.badge === "ai");
       setPendingCreate(meal.pendingCreate);
       setLocalDate(meal.localDate);
@@ -175,7 +177,8 @@ export default function MealScreen() {
     }
   }
 
-  const removeAction = mealRemoveAction({ photoId });
+  const galleryIds = photoIds.length > 0 ? photoIds : photoId ? [photoId] : [];
+  const removeAction = mealRemoveAction({ photoId, photoCount: galleryIds.length });
 
   function remove() {
     Alert.alert(removeAction.confirmTitle, removeAction.confirmMessage, [
@@ -218,8 +221,9 @@ export default function MealScreen() {
       </View>
       {!ready ? null : (
         <>
+          {galleryIds.length > 1 ? <MealPhotoGallery photoIds={galleryIds} /> : null}
           <View style={styles.summary}>
-            {photoId ? <MealPhoto photoId={photoId} size={84} radius={18} /> : null}
+            {galleryIds.length === 1 && photoId ? <MealPhoto photoId={photoId} size={84} radius={18} /> : null}
             <View style={styles.summaryBody}>
               <TextInput
                 value={name}

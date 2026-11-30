@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_VISION_FALLBACK,
   DEFAULT_VISION_MODEL,
+  analyzeMealGroupVision,
   analyzeMealVision,
   modelJsonFromCompletion,
+  visionCompletionInit,
   visionConfigFromEnv,
   type VisionConfig,
 } from "./openrouter";
@@ -177,6 +179,41 @@ describe("openrouter vision", () => {
         OPENROUTER_API_KEY: "key",
       }),
     ).toMatchObject({ model: "google/gemini-3.5-flash-lite", fallbackModel: "openai/gpt-4.1-mini" });
+  });
+
+  it("sends every photo and asks the model to deduplicate one meal", async () => {
+    const init = visionCompletionInit(config, config.model, [jpeg(), jpeg()]);
+    const body = JSON.parse(String(init.body));
+    const content = body.messages[0].content as { type: string; text?: string }[];
+    expect(content.filter((part) => part.type === "image_url")).toHaveLength(2);
+    expect(content[0]?.text).toContain("Deduplicate dishes");
+    expect(content[0]?.text).toContain("same_meal");
+    expect(content.some((part) => part.text === "Photo index 0.")).toBe(true);
+    expect(content.some((part) => part.text === "Photo index 1.")).toBe(true);
+    expect(String(init.body)).not.toContain("test-openrouter-key");
+
+    const single = JSON.parse(String(visionCompletionInit(config, config.model, jpeg()).body));
+    expect(single.messages[0].content).toHaveLength(2);
+    expect(single.messages[0].content[0].text).toContain("You classify one photo");
+
+    const parsed = await analyzeMealGroupVision(async () => {
+      return Response.json({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              same_meal: false,
+              groups: [
+                { ...meal, meal_name: "Lunch", photo_indexes: [0] },
+                { ...meal, meal_name: "Snack", photo_indexes: [1], items: [meal.items[0]] },
+              ],
+            }),
+          },
+        }],
+        usage: { prompt_tokens: 10, completion_tokens: 4, cost: 0 },
+      });
+    }, config, [jpeg(), jpeg()]);
+    expect(parsed.parsed.sameMeal).toBe(false);
+    expect(parsed.parsed.groups.map((group) => group.vision.meal_name)).toEqual(["Lunch", "Snack"]);
   });
 
   it("extracts JSON cleanly even with trailing characters or preamble text", () => {

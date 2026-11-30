@@ -1,12 +1,15 @@
 import {
+  AnalyzePhotoGroupSchema,
   AnalyzePhotoMetadataSchema,
   PHOTO_LIMITS,
   publishedEstimate,
   atwaterWarning,
+  dedupeMealFrames,
   explicitPickReopens,
   isConfirmedMeal,
   matchHash,
   totalsFromVisionItems,
+  type AnalyzeGroupPhoto,
   type AnalyzePhotoResponse,
   type CheckHashItem,
   type CheckHashesResponse,
@@ -19,7 +22,7 @@ import {
   type PhotoStatus,
   type PhotoUrlResponse,
 } from "@fitlogr/shared";
-import { VisionFailed, analyzeMealVision, visionConfigFromEnv, type VisionAttempt } from "../ai/openrouter";
+import { VisionFailed, analyzeMealGroupVision, analyzeMealVision, visionConfigFromEnv, type VisionAttempt } from "../ai/openrouter";
 import { visionLimits } from "../config";
 import { getGoogleConnection } from "../db/accounts";
 import { getMeal } from "../db/meals";
@@ -238,6 +241,7 @@ export async function analyzeUploadedPhoto(
       .run();
     offset += 1;
   }
+  await linkMealPhoto(db, mealId, photoId, 0, stamp);
   await recomputeDailyIntake(db, userId, metadata.local_date, metadata.timezone, stamp);
   // The meal is saved either way. The app keeps the photo id so it can retry the album upload after a reconnect.
   return {
@@ -325,14 +329,22 @@ export async function excludePhoto(db: D1Database, userId: string, photoId: stri
   const row = await ownedPhoto(db, userId, photoId);
   if (!row) throw new ApiError(404, "NOT_FOUND", "Photo not found");
   const stamp = nowIso(now);
-  await db
-    .prepare("UPDATE photos SET status = 'excluded', is_meal = 0, updated_at = ? WHERE id = ? AND user_id = ?")
-    .bind(stamp, photoId, userId)
-    .run();
-  const meal = await db
-    .prepare("SELECT id, local_date, timezone FROM meals WHERE photo_id = ? AND user_id = ? AND deleted_at IS NULL")
-    .bind(photoId, userId)
-    .first<{ id: string; local_date: string; timezone: string }>();
+  const meal = await mealForPhoto(db, userId, photoId);
+  const photoIds = new Set<string>([photoId]);
+  if (meal) {
+    const linked = await db
+      .prepare("SELECT photo_id FROM meal_photos WHERE meal_id = ?")
+      .bind(meal.id)
+      .all<{ photo_id: string }>();
+    for (const row of linked.results) photoIds.add(row.photo_id);
+    if (meal.photo_id) photoIds.add(meal.photo_id);
+  }
+  for (const id of photoIds) {
+    await db
+      .prepare("UPDATE photos SET status = 'excluded', is_meal = 0, updated_at = ? WHERE id = ? AND user_id = ?")
+      .bind(stamp, id, userId)
+      .run();
+  }
   if (meal) {
     await db
       .prepare("UPDATE meals SET deleted_at = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
@@ -384,10 +396,7 @@ async function duplicateResult(
       stamp,
     });
   }
-  const meal = await db
-    .prepare("SELECT id FROM meals WHERE photo_id = ? AND user_id = ? AND deleted_at IS NULL")
-    .bind(photoId, userId)
-    .first<{ id: string }>();
+  const meal = await mealForPhoto(db, userId, photoId);
   return {
     status: 200,
     body: {
@@ -470,9 +479,10 @@ async function requireConsent(db: D1Database, userId: string): Promise<void> {
 async function loadKnown(db: D1Database, userId: string, hashes: string[]): Promise<KnownPhotoHash[]> {
   const recent = await db
     .prepare(
-      `SELECT p.id, p.content_sha256, p.perceptual_hash, p.status, p.captured_at, m.id AS meal_id
+      `       SELECT p.id, p.content_sha256, p.perceptual_hash, p.status, p.captured_at, m.id AS meal_id
        FROM photos p
-       LEFT JOIN meals m ON m.photo_id = p.id AND m.user_id = p.user_id AND m.deleted_at IS NULL
+       LEFT JOIN meal_photos mp ON mp.photo_id = p.id
+       LEFT JOIN meals m ON m.user_id = p.user_id AND m.deleted_at IS NULL AND (m.photo_id = p.id OR m.id = mp.meal_id)
        WHERE p.user_id = ? AND p.deleted_at IS NULL
        ORDER BY p.created_at DESC
        LIMIT 2000`,
@@ -487,7 +497,8 @@ async function loadKnown(db: D1Database, userId: string, hashes: string[]): Prom
       .prepare(
         `SELECT p.id, p.content_sha256, p.perceptual_hash, p.status, p.captured_at, m.id AS meal_id
          FROM photos p
-         LEFT JOIN meals m ON m.photo_id = p.id AND m.user_id = p.user_id AND m.deleted_at IS NULL
+         LEFT JOIN meal_photos mp ON mp.photo_id = p.id
+         LEFT JOIN meals m ON m.user_id = p.user_id AND m.deleted_at IS NULL AND (m.photo_id = p.id OR m.id = mp.meal_id)
          WHERE p.user_id = ? AND p.deleted_at IS NULL AND p.content_sha256 IN (${chunk.map(() => "?").join(", ")})`,
       )
       .bind(userId, ...chunk)
@@ -645,6 +656,498 @@ async function insertAi(
       nowIso(input.now),
     )
     .run();
+}
+
+interface MealLink {
+  id: string;
+  local_date: string;
+  timezone: string;
+  photo_id: string | null;
+  is_user_edited: number;
+}
+
+async function mealForPhoto(db: D1Database, userId: string, photoId: string): Promise<MealLink | null> {
+  return db
+    .prepare(
+      `SELECT m.id, m.local_date, m.timezone, m.photo_id, m.is_user_edited
+       FROM meals m
+       LEFT JOIN meal_photos mp ON mp.meal_id = m.id AND mp.photo_id = ?
+       WHERE m.user_id = ? AND m.deleted_at IS NULL AND (m.photo_id = ? OR mp.photo_id IS NOT NULL)
+       LIMIT 1`,
+    )
+    .bind(photoId, userId, photoId)
+    .first<MealLink>();
+}
+
+async function linkMealPhoto(db: D1Database, mealId: string, photoId: string, sortOrder: number, stamp: string): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO meal_photos (meal_id, photo_id, sort_order, created_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(photo_id) DO NOTHING`,
+    )
+    .bind(mealId, photoId, sortOrder, stamp)
+    .run();
+}
+
+export async function analyzeUploadedPhotos(
+  db: D1Database,
+  env: Env,
+  deps: AppDeps,
+  userId: string,
+  files: { bytes: Uint8Array; type: string }[],
+  metadataRaw: unknown,
+): Promise<{ status: 200 | 201; body: AnalyzePhotoResponse }> {
+  await requireConsent(db, userId);
+  const parsed = AnalyzePhotoGroupSchema.safeParse(metadataRaw);
+  if (!parsed.success) throw new ApiError(400, "VALIDATION_ERROR", parsed.error.issues[0]?.message ?? "Invalid photo");
+  if (files.length !== parsed.data.photos.length) {
+    throw new ApiError(400, "VALIDATION_ERROR", "images and metadata must match");
+  }
+  const incoming = [];
+  for (let index = 0; index < files.length; index += 1) {
+    const file = files[index];
+    const metadata = parsed.data.photos[index];
+    if (!file || !metadata) throw new ApiError(400, "VALIDATION_ERROR", "images and metadata must match");
+    if (file.bytes.byteLength > PHOTO_LIMITS.maxImageBytes) throw new ApiError(413, "PAYLOAD_TOO_LARGE", "Photo must be 2 MB or smaller");
+    if (!isJpeg(file)) throw new ApiError(415, "UNSUPPORTED_MEDIA_TYPE", "Photo must be a JPEG");
+    if ((await sha256Hex(file.bytes)) !== metadata.content_sha256) throw new ApiError(400, "VALIDATION_ERROR", "Photo hash does not match");
+    incoming.push({
+      bytes: file.bytes,
+      metadata,
+      role: metadata.role === "context" ? ("context" as const) : ("new" as const),
+      index,
+      existingPhotoId: null as string | null,
+      duplicateOf: null as string | null,
+      duplicateMealId: null as string | null,
+    });
+  }
+
+  const known = await loadKnown(db, userId, incoming.map((photo) => photo.metadata.content_sha256));
+  for (const photo of incoming) {
+    const match = matchHash(photo.metadata, known);
+    if (photo.role === "context") {
+      if (match.photo_id) photo.existingPhotoId = match.photo_id;
+      else photo.role = "new";
+      continue;
+    }
+    if (match.status !== "new" && match.photo_id && !explicitPickReopens(match.status, photo.metadata.force_meal === true)) {
+      photo.duplicateOf = match.photo_id;
+      photo.duplicateMealId = match.meal_id;
+    }
+  }
+
+  let fresh = incoming.filter((photo) => photo.role === "new" && !photo.duplicateOf);
+  const deduped = dedupeMealFrames(
+    fresh.map((photo) => ({
+      id: String(photo.index),
+      capturedAtMs: Date.parse(photo.metadata.captured_at),
+      localDate: photo.metadata.local_date,
+      assetId: null,
+      contentSha256: photo.metadata.content_sha256,
+      perceptualHash: photo.metadata.perceptual_hash ?? null,
+    })),
+  );
+  const kept = new Set(deduped.kept.map((frame) => frame.id));
+  const deferred = new Map<string, string>();
+  for (const drop of deduped.dropped) {
+    deferred.set(drop.frame.id, drop.matchedId);
+  }
+  fresh = fresh.filter((photo) => kept.has(String(photo.index)));
+  if (fresh.length === 0) {
+    const duplicate = incoming.find((photo) => photo.duplicateOf);
+    if (!duplicate?.duplicateOf) throw new ApiError(400, "VALIDATION_ERROR", "No new meal photo");
+    return duplicateResult(db, userId, duplicate.metadata, duplicate.duplicateOf, "duplicate", deps.now());
+  }
+
+  const context = incoming
+    .filter((photo) => photo.role === "context" && photo.existingPhotoId)
+    .sort((left, right) => Date.parse(left.metadata.captured_at) - Date.parse(right.metadata.captured_at));
+  if (fresh.length === 1 && context.length === 0 && !parsed.data.candidate_meal_id) {
+    const only = fresh[0];
+    if (!only) throw new ApiError(400, "VALIDATION_ERROR", "No new meal photo");
+    return analyzeUploadedPhoto(db, env, deps, userId, { bytes: only.bytes, type: "image/jpeg" }, only.metadata);
+  }
+
+  const now = deps.now();
+  let candidate: MealLink | null = null;
+  if (parsed.data.candidate_meal_id) {
+    candidate = await db
+      .prepare(
+        `SELECT id, local_date, timezone, photo_id, is_user_edited
+         FROM meals WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+      )
+      .bind(parsed.data.candidate_meal_id, userId)
+      .first<MealLink>();
+  }
+  if (!candidate && context[0]?.existingPhotoId) candidate = await mealForPhoto(db, userId, context[0].existingPhotoId);
+
+  await enforceRateLimit(db, userId, now, visionLimits(env));
+  const visionPhotos = [...context, ...fresh];
+  const config = visionConfigFromEnv(env);
+  let grouped;
+  try {
+    grouped = await analyzeMealGroupVision(deps.fetch, config, visionPhotos.map((photo) => photo.bytes));
+  } catch (error) {
+    if (error instanceof VisionFailed) {
+      await logAttempts(db, userId, error.attempts, fresh[0]?.metadata.client_photo_id ?? uuidv7(now.getTime()), now);
+      throw error;
+    }
+    throw error;
+  }
+  await logAttempts(db, userId, grouped.attempts, fresh[0]?.metadata.client_photo_id ?? uuidv7(now.getTime()), now);
+
+  const stamp = nowIso(now);
+  const deviceCache = new Map<string, string | null>();
+  const photoIdFor = new Map<number, string>();
+  const mealIdFor = new Map<number, string | null>();
+  const outcomeFor = new Map<number, "meal" | "attached" | "not_meal" | "duplicate">();
+  const mealsTouched = new Set<string>();
+  const dates = new Set<string>();
+  let created = false;
+  let reconnect = false;
+
+  const assignPhotoId = (photo: (typeof fresh)[number]): string => {
+    const existing = photoIdFor.get(photo.index);
+    if (existing) return existing;
+    const requested = photo.metadata.client_photo_id;
+    const id = requested && /^[A-Za-z0-9_-]{8,80}$/.test(requested) ? requested : uuidv7(now.getTime() + photo.index + 1);
+    photoIdFor.set(photo.index, id);
+    return id;
+  };
+
+  const storePhoto = async (
+    photo: (typeof fresh)[number],
+    status: PhotoStatus,
+    isMeal: boolean,
+    analysis: MealVision | undefined,
+    duplicateOf: string | null,
+  ): Promise<void> => {
+    const photoId = assignPhotoId(photo);
+    let mediaItemId: string | null = null;
+    let albumId: string | null = null;
+    let googleStatus: GooglePhotoStatus = "none";
+    if (isMeal && (await shouldUploadAlbum(db, userId, photo.metadata.upload_to_google_photos))) {
+      try {
+        const uploaded = await uploadMealPhoto(
+          db,
+          env,
+          userId,
+          deps.fetch,
+          now,
+          photo.bytes,
+          `${analysis?.meal_name || "Meal"} (fitlogr estimate)`,
+          `fitlogr-${photoId}.jpg`,
+        );
+        mediaItemId = uploaded.mediaItemId;
+        albumId = uploaded.albumId;
+        googleStatus = "uploaded";
+      } catch (error) {
+        if (error instanceof ApiError && error.code === "GOOGLE_QUOTA_EXCEEDED") googleStatus = "quota_exceeded";
+        else if (error instanceof ApiError && error.code === GOOGLE_RECONNECT) {
+          googleStatus = "failed";
+          reconnect = true;
+        } else if (error instanceof ApiError && error.code === "GOOGLE_UPSTREAM_ERROR") googleStatus = "failed";
+        else throw error;
+      }
+    }
+    const deviceKey = photo.metadata.device_id ?? "";
+    if (!deviceCache.has(deviceKey)) deviceCache.set(deviceKey, await ownedDevice(db, userId, photo.metadata.device_id));
+    await insertPhoto(db, {
+      id: photoId,
+      userId,
+      deviceId: deviceCache.get(deviceKey) ?? null,
+      metadata: photo.metadata,
+      status,
+      isMeal,
+      confidence: analysis?.confidence ?? null,
+      mediaItemId,
+      albumId,
+      googleStatus,
+      duplicateOf,
+      stamp,
+      analysis,
+    });
+  };
+
+  const attachFresh = async (photos: typeof fresh, mealId: string, analysis: MealVision, kind: "meal" | "attached"): Promise<void> => {
+    const current = await db
+      .prepare("SELECT COALESCE(MAX(sort_order), -1) AS n FROM meal_photos WHERE meal_id = ?")
+      .bind(mealId)
+      .first<{ n: number }>();
+    let sort = (current?.n ?? -1) + 1;
+    for (const photo of photos) {
+      await storePhoto(photo, "analyzed_meal", true, analysis, null);
+      await linkMealPhoto(db, mealId, assignPhotoId(photo), sort, stamp);
+      sort += 1;
+      mealIdFor.set(photo.index, mealId);
+      outcomeFor.set(photo.index, kind);
+    }
+    mealsTouched.add(mealId);
+    const mealDate = photos[0]?.metadata.local_date;
+    if (mealDate) dates.add(mealDate);
+  };
+
+  if (candidate && grouped.parsed.sameMeal) {
+    const vision = grouped.parsed.groups[0]?.vision;
+    const force = fresh.some((photo) => photo.metadata.force_meal === true);
+    if (vision && isConfirmedMeal(vision, force)) {
+      const items = vision.items.length > 0 ? vision.items : [placeholderItem(vision)];
+      const replaced = await replaceAiEstimate(db, userId, candidate.id, vision, items, stamp, now);
+      if (!replaced) {
+        await db.prepare("UPDATE meals SET updated_at = ? WHERE id = ? AND user_id = ?").bind(stamp, candidate.id, userId).run();
+      }
+      await attachFresh(fresh, candidate.id, vision, "attached");
+      dates.add(candidate.local_date);
+    } else if (vision) {
+      for (const photo of fresh) {
+        await storePhoto(photo, "analyzed_non_meal", false, vision, null);
+        mealIdFor.set(photo.index, null);
+        outcomeFor.set(photo.index, "not_meal");
+      }
+    }
+  } else {
+    const slots = new Map(visionPhotos.map((photo, visionIndex) => [visionIndex, photo]));
+    const groups = grouped.parsed.groups.slice();
+    for (const index of grouped.parsed.unassigned) {
+      const photo = slots.get(index);
+      if (!photo || photo.role !== "new") continue;
+      const single = await analyzeMealVision(deps.fetch, config, photo.bytes);
+      await logAttempts(db, userId, single.attempts, assignPhotoId(photo), now);
+      groups.push({ photoIndexes: [index], vision: single.analysis });
+    }
+    for (const group of groups) {
+      const members = group.photoIndexes
+        .map((index) => slots.get(index))
+        .filter((photo): photo is (typeof fresh)[number] => Boolean(photo) && photo?.role === "new" && !photo.duplicateOf);
+      if (members.length === 0) continue;
+      const force = members.some((photo) => photo.metadata.force_meal === true);
+      if (!isConfirmedMeal(group.vision, force)) {
+        for (const photo of members) {
+          await storePhoto(photo, "analyzed_non_meal", false, group.vision, null);
+          mealIdFor.set(photo.index, null);
+          outcomeFor.set(photo.index, "not_meal");
+        }
+        continue;
+      }
+      const items = group.vision.items.length > 0 ? group.vision.items : [placeholderItem(group.vision)];
+      const totals = totalsFromVisionItems(items);
+      const primary = members[0];
+      if (!primary) continue;
+      const mealId = uuidv7(now.getTime() + 30 + primary.index);
+      const notes = [group.vision.notes, atwaterWarning(items)].filter((note): note is string => Boolean(note)).join(" ").slice(0, 500);
+      await storePhoto(primary, "analyzed_meal", true, group.vision, null);
+      await db
+        .prepare(
+          `INSERT INTO meals (
+             id, user_id, photo_id, name, meal_type, eaten_at, local_date, timezone,
+             calories_kcal, protein_g, carbs_g, fat_g, ai_confidence, ai_notes,
+             is_ai_estimate, is_user_edited, user_edited_at, created_at, updated_at, deleted_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, NULL, ?, ?, NULL)`,
+        )
+        .bind(
+          mealId,
+          userId,
+          assignPhotoId(primary),
+          (group.vision.meal_name || "Meal").slice(0, 120),
+          group.vision.suggested_meal_type ?? "meal",
+          primary.metadata.captured_at,
+          primary.metadata.local_date,
+          primary.metadata.timezone,
+          totals.calories_kcal,
+          totals.protein_g,
+          totals.carbs_g,
+          totals.fat_g,
+          group.vision.confidence,
+          notes || null,
+          stamp,
+          stamp,
+        )
+        .run();
+      let itemOffset = 0;
+      for (const item of items) {
+        await db
+          .prepare(
+            `INSERT INTO meal_items (
+               id, meal_id, user_id, sort_order, name, quantity, unit, estimated_grams,
+               calories_kcal, protein_g, carbs_g, fat_g, confidence, is_user_edited, created_at, updated_at, deleted_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL)`,
+          )
+          .bind(
+            uuidv7(now.getTime() + 40 + primary.index + itemOffset),
+            mealId,
+            userId,
+            itemOffset,
+            item.name,
+            item.quantity,
+            item.unit,
+            item.estimated_grams,
+            item.calories_kcal,
+            item.protein_g,
+            item.carbs_g,
+            item.fat_g,
+            item.confidence,
+            stamp,
+            stamp,
+          )
+          .run();
+        itemOffset += 1;
+      }
+      await linkMealPhoto(db, mealId, assignPhotoId(primary), 0, stamp);
+      mealIdFor.set(primary.index, mealId);
+      outcomeFor.set(primary.index, "meal");
+      const rest = members.slice(1);
+      if (rest.length > 0) await attachFresh(rest, mealId, group.vision, "meal");
+      mealsTouched.add(mealId);
+      dates.add(primary.metadata.local_date);
+      created = true;
+    }
+  }
+
+  for (const [droppedId, keptId] of deferred) {
+    const dropped = incoming.find((photo) => String(photo.index) === droppedId);
+    const keptPhoto = incoming.find((photo) => String(photo.index) === keptId);
+    if (!dropped || !keptPhoto) continue;
+    const keptPhotoId = photoIdFor.get(keptPhoto.index) ?? null;
+    if (dropped.metadata.content_sha256 === keptPhoto.metadata.content_sha256) {
+      mealIdFor.set(dropped.index, mealIdFor.get(keptPhoto.index) ?? null);
+      outcomeFor.set(dropped.index, "duplicate");
+      continue;
+    }
+    if (!keptPhotoId) continue;
+    const duplicateId = uuidv7(now.getTime() + 80 + dropped.index);
+    const deviceKey = dropped.metadata.device_id ?? "";
+    if (!deviceCache.has(deviceKey)) deviceCache.set(deviceKey, await ownedDevice(db, userId, dropped.metadata.device_id));
+    await insertPhoto(db, {
+      id: duplicateId,
+      userId,
+      deviceId: deviceCache.get(deviceKey) ?? null,
+      metadata: dropped.metadata,
+      status: "duplicate",
+      isMeal: false,
+      confidence: null,
+      mediaItemId: null,
+      albumId: null,
+      googleStatus: "none",
+      duplicateOf: keptPhotoId,
+      stamp,
+    });
+    photoIdFor.set(dropped.index, duplicateId);
+    mealIdFor.set(dropped.index, mealIdFor.get(keptPhoto.index) ?? null);
+    outcomeFor.set(dropped.index, "duplicate");
+  }
+
+  for (const photo of incoming) {
+    if (!photo.duplicateOf || photo.duplicateOf.startsWith("pending:")) continue;
+    if (outcomeFor.has(photo.index)) continue;
+    outcomeFor.set(photo.index, "duplicate");
+    mealIdFor.set(photo.index, photo.duplicateMealId);
+    photoIdFor.set(photo.index, photo.duplicateOf);
+  }
+
+  for (const date of dates) {
+    const timezone = incoming.find((photo) => photo.metadata.local_date === date)?.metadata.timezone ?? candidate?.timezone ?? "UTC";
+    await recomputeDailyIntake(db, userId, date, timezone, stamp);
+  }
+
+  const meals = [];
+  for (const mealId of mealsTouched) meals.push(await getMeal(db, userId, mealId));
+  const primaryFresh = fresh[0];
+  const primaryPhotoId = primaryFresh ? photoIdFor.get(primaryFresh.index) : null;
+  const primaryMealId = primaryFresh ? mealIdFor.get(primaryFresh.index) : null;
+  const meal = primaryMealId ? meals.find((entry) => entry.id === primaryMealId) ?? (await getMeal(db, userId, primaryMealId)) : meals[0] ?? null;
+  const photos = [];
+  for (const id of new Set([...photoIdFor.values()].filter((id): id is string => Boolean(id)))) {
+    photos.push(await photoReference(db, userId, id));
+  }
+  const photo = (primaryPhotoId ? photos.find((entry) => entry.id === primaryPhotoId) : null) ?? photos[0];
+  if (!photo) throw new ApiError(500, "INTERNAL_ERROR", "Meal photo was not saved");
+  const anyMeal = meals.length > 0;
+  return {
+    status: created ? 201 : 200,
+    body: {
+      outcome: anyMeal ? "meal" : "not_meal",
+      classification: grouped.parsed.groups[0]?.vision.classification,
+      estimate: grouped.parsed.groups[0] ? publishedEstimate(grouped.parsed.groups[0].vision) : undefined,
+      photo,
+      photos,
+      meal: meal ?? null,
+      meals,
+      same_meal: grouped.parsed.sameMeal,
+      groups: incoming.map((entry) => ({
+        photo_indexes: [entry.index],
+        meal_id: mealIdFor.get(entry.index) ?? entry.duplicateMealId ?? (entry.role === "context" ? candidate?.id ?? null : null),
+        outcome: outcomeFor.get(entry.index) ?? (entry.role === "context" ? "attached" : "not_meal"),
+      })),
+      ...(reconnect ? { google_reconnect_required: true } : {}),
+    },
+  };
+}
+
+async function replaceAiEstimate(
+  db: D1Database,
+  userId: string,
+  mealId: string,
+  analysis: MealVision,
+  items: MealVisionItem[],
+  stamp: string,
+  now: Date,
+): Promise<boolean> {
+  const totals = totalsFromVisionItems(items);
+  const notes = [analysis.notes, atwaterWarning(items)].filter((note): note is string => Boolean(note)).join(" ").slice(0, 500);
+  const result = await db
+    .prepare(
+      `UPDATE meals SET
+         name = ?, meal_type = ?, calories_kcal = ?, protein_g = ?, carbs_g = ?, fat_g = ?,
+         ai_confidence = ?, ai_notes = ?, is_ai_estimate = 1, updated_at = ?
+       WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND is_user_edited = 0`,
+    )
+    .bind(
+      (analysis.meal_name || "Meal").slice(0, 120),
+      analysis.suggested_meal_type ?? "meal",
+      totals.calories_kcal,
+      totals.protein_g,
+      totals.carbs_g,
+      totals.fat_g,
+      analysis.confidence,
+      notes || null,
+      stamp,
+      mealId,
+      userId,
+    )
+    .run();
+  if ((result.meta.changes ?? 0) === 0) return false;
+  await db.prepare("DELETE FROM meal_items WHERE meal_id = ? AND user_id = ?").bind(mealId, userId).run();
+  let offset = 0;
+  for (const item of items) {
+    await db
+      .prepare(
+        `INSERT INTO meal_items (
+           id, meal_id, user_id, sort_order, name, quantity, unit, estimated_grams,
+           calories_kcal, protein_g, carbs_g, fat_g, confidence, is_user_edited, created_at, updated_at, deleted_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL)`,
+      )
+      .bind(
+        uuidv7(now.getTime() + 50 + offset),
+        mealId,
+        userId,
+        offset,
+        item.name,
+        item.quantity,
+        item.unit,
+        item.estimated_grams,
+        item.calories_kcal,
+        item.protein_g,
+        item.carbs_g,
+        item.fat_g,
+        item.confidence,
+        stamp,
+        stamp,
+      )
+      .run();
+    offset += 1;
+  }
+  return true;
 }
 
 function placeholderItem(analysis: MealVision): MealVisionItem {

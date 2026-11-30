@@ -13,6 +13,7 @@ import {
   loadDay,
   loadWeekStatus,
   localMealPhoto,
+  markMealPhotosExcluded,
   loggedDates,
   openFitlogrDatabase,
   pendingChanges,
@@ -659,19 +660,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
       deleteMeal: async (id, pendingCreate, photoId) => {
         if (!db) return;
+        const existing = await readMeal(db, id);
+        const photoIds = [...new Set([...(existing?.photoIds ?? []), existing?.photoId, photoId].filter((value): value is string => Boolean(value)))];
         await removeMeal(db, id);
-        if (photoId) {
-          await db.runAsync(
-            `UPDATE local_media_assets SET scan_status = 'excluded', meal_id = NULL, updated_at = ?
-             WHERE remote_photo_id = ? OR meal_id = ?`,
-            new Date().toISOString(),
-            photoId,
-            id,
-          );
-        }
+        if (photoIds.length > 0) await markMealPhotosExcluded(db, id, photoIds);
         if (mode === "account") {
-          if (photoId) await queuePhotoExclude(db, photoId);
-          else await queueMealDelete(db, id, pendingCreate);
+          if (photoIds.length > 0) {
+            for (const idToExclude of photoIds) await queuePhotoExclude(db, idToExclude);
+          } else await queueMealDelete(db, id, pendingCreate);
           await refreshPending(db);
           void sync(db, true);
         }

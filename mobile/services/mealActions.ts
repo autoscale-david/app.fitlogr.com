@@ -7,13 +7,16 @@ export interface MealRemoveAction {
 }
 
 /** Photo-backed meals are excluded so scanning does not re-add them; manually added meals are deleted. */
-export function mealRemoveAction(input: { photoId?: string | null }): MealRemoveAction {
+export function mealRemoveAction(input: { photoId?: string | null; photoCount?: number }): MealRemoveAction {
   if (input.photoId) {
+    const several = (input.photoCount ?? 1) > 1;
     return {
       kind: "exclude",
       buttonLabel: "Exclude",
       confirmTitle: "Exclude meal",
-      confirmMessage: "Remove this meal and exclude its photo so scanning won't re-add it?",
+      confirmMessage: several
+        ? "Remove this meal and exclude its photos so scanning won't re-add them?"
+        : "Remove this meal and exclude its photo so scanning won't re-add it?",
       confirmButtonLabel: "Exclude",
     };
   }

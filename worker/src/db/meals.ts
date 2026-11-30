@@ -269,10 +269,35 @@ async function hydrate(db: D1Database, userId: string, rows: MealRow[], includeD
     list.push(toItem(item));
     byMeal.set(item.meal_id, list);
   }
-  return rows.map((row) => toMeal(row, byMeal.get(row.id) ?? []));
+  const photoIds = await photoIdsByMeal(db, userId, rows.map((row) => row.id));
+  return rows.map((row) => toMeal(row, byMeal.get(row.id) ?? [], photoIds.get(row.id) ?? []));
 }
 
-function toMeal(row: MealRow, items: MealItem[]): Meal {
+async function photoIdsByMeal(db: D1Database, userId: string, mealIds: string[]): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>();
+  if (mealIds.length === 0) return map;
+  const placeholders = mealIds.map(() => "?").join(", ");
+  const rows = await db
+    .prepare(
+      `SELECT mp.meal_id, mp.photo_id
+       FROM meal_photos mp
+       JOIN meals m ON m.id = mp.meal_id AND m.user_id = ?
+       WHERE mp.meal_id IN (${placeholders})
+       ORDER BY mp.sort_order, mp.created_at`,
+    )
+    .bind(userId, ...mealIds)
+    .all<{ meal_id: string; photo_id: string }>();
+  for (const row of rows.results) {
+    const list = map.get(row.meal_id) ?? [];
+    list.push(row.photo_id);
+    map.set(row.meal_id, list);
+  }
+  return map;
+}
+
+function toMeal(row: MealRow, items: MealItem[], linkedPhotoIds: string[]): Meal {
+  const photoIds = linkedPhotoIds.slice();
+  if (row.photo_id && !photoIds.includes(row.photo_id)) photoIds.unshift(row.photo_id);
   return {
     id: row.id,
     name: row.name,
@@ -291,6 +316,9 @@ function toMeal(row: MealRow, items: MealItem[]): Meal {
     updated_at: row.updated_at,
     deleted_at: row.deleted_at,
     photo_id: row.photo_id,
+    photo_ids: photoIds,
+    photo_url: null,
+    photo_urls: [],
     items,
   };
 }

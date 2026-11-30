@@ -3,15 +3,16 @@ import { StyleSheet, Text, View } from "react-native";
 import type { MealRecord, WorkoutRecord } from "../services/db";
 import { formatCompactTime } from "../services/dates";
 import { colors } from "../theme";
-import { MealPhoto } from "./MealPhoto";
+import { MealPhotoStack } from "./MealPhoto";
 
 export function MealCard({ meal }: { meal: MealRecord }) {
   const icon = meal.name.includes("Chicken") ? "restaurant-outline" : meal.name.includes("Shake") ? "cafe-outline" : "nutrition-outline";
   const tint = meal.name.includes("Chicken") ? "#C47A45" : meal.name.includes("Shake") ? "#C46B8A" : "#7D9A45";
+  const primaryPhotoId = mealPhotoPrimary(meal);
   return (
     <View style={styles.card}>
-      {meal.photoId ? (
-        <MealPhoto photoId={meal.photoId} />
+      {primaryPhotoId ? (
+        <MealPhotoStack photoId={primaryPhotoId} count={mealPhotoCount(meal)} />
       ) : (
         <View style={[styles.thumb, { backgroundColor: tint }]}>
           <Ionicons name={icon} size={28} color="#F7F3EA" />
@@ -59,6 +60,17 @@ export function WorkoutCard({ workout }: { workout: WorkoutRecord }) {
       </View>
     </View>
   );
+}
+
+function mealPhotoPrimary(meal: MealRecord): string | null {
+  const ids = (meal.photoIds ?? []).filter((id) => id.length > 0);
+  return ids[0] ?? meal.photoId ?? null;
+}
+
+function mealPhotoCount(meal: MealRecord): number {
+  const ids = (meal.photoIds ?? []).filter((id) => id.length > 0);
+  if (ids.length > 0) return ids.length;
+  return meal.photoId ? 1 : 0;
 }
 
 const styles = StyleSheet.create({

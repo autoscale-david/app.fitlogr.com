@@ -1,17 +1,24 @@
 import type { SQLiteDatabase } from "expo-sqlite";
+import { File } from "expo-file-system";
 import {
   AI_PHOTO_CONSENT_VERSION,
+  PHOTO_LIMITS,
+  chunkMealCluster,
+  dedupeMealFrames,
   explicitPickReopens,
+  mealPhotoIds,
   type AnalyzePhotoResponse,
   type CheckHashesResponse,
+  type Meal,
   type PhotoSource,
 } from "@fitlogr/shared";
 import { ApiError, OfflineError, SessionExpired, api } from "../api";
 import { debugLog } from "../engine/debugLog";
 import { findLocalDuplicate } from "./dedup";
+import { findLoggedMealContext, type LoggedMealPhoto } from "./group";
 import { errorText } from "./multipart";
 import { deviceTimeZone, localDateISO } from "../dates";
-import { readSetting, writeServerMeal, writeSetting, type MealItemRecord } from "../db";
+import { readMeal, readSetting, writeServerMeal, writeSetting, type MealItemRecord } from "../db";
 import type { PreparedMealImage } from "./prepare";
 
 export type ImportKind = "meal" | "not_meal" | "duplicate" | "skipped" | "offline" | "rate_limited" | "consent" | "error";
@@ -39,6 +46,11 @@ export interface ImportResult {
   classification?: "meal" | "workout" | "ignore" | null;
   confidence?: number | null;
   estimate?: StoredPhotoEstimate | null;
+  /**
+   * Set for an extra photo on a meal that already has a primary thumbnail.
+   * Omitted for the primary photo so its file stays `{mealId}.jpg`.
+   */
+  thumbVariant?: string;
 }
 
 /** Photos being sent right now, so two scans running at once never upload the same photo twice. */
@@ -112,6 +124,36 @@ export async function importPreparedPhoto(
 
   inFlight.add(assetId);
   try {
+    const capturedMs = Date.parse(input.capturedAt);
+    if (Number.isFinite(capturedMs)) {
+      const context = await findLoggedMealContext(db, [{ capturedAtMs: capturedMs, localDate: input.localDate, excludeAssetIds: [assetId] }]);
+      const contextPhotos = context ? await loadContextImages(context.photos) : [];
+      if (context && contextPhotos.length > 0) {
+        const grouped = await importPhotoGroup(db, {
+          candidateMealId: context.mealId,
+          held: new Set([assetId]),
+          photos: [
+            ...contextPhotos,
+            {
+              image,
+              capturedAt: input.capturedAt,
+              localDate: input.localDate,
+              source: input.source,
+              assetId,
+              forceMeal: input.forceMeal,
+              onDeviceVerdict: input.onDeviceVerdict,
+              onDeviceLabels: input.onDeviceLabels,
+              role: "new",
+            },
+          ],
+        });
+        return grouped.assets.find((item) => item.assetId === assetId)?.result ?? {
+          kind: grouped.kind,
+          message: grouped.message,
+          retryAfterSeconds: grouped.retryAfterSeconds,
+        };
+      }
+    }
     await debugLog(db, {
       area: "photo",
       message: `Sending ${input.source} photo for ${input.localDate}${input.forceMeal ? " (chosen in the app)" : ""}`,
@@ -200,6 +242,8 @@ export async function importPreparedPhoto(
         fatG: analyzed.meal.fat_g,
         badge: analyzed.meal.is_user_edited ? "edited" : "ai",
         photoId: analyzed.photo.id,
+        photoIds: mealPhotoIds(analyzed.meal),
+        photoUrls: [image.uri],
         mealType: analyzed.meal.meal_type,
         timezone: analyzed.meal.timezone,
         isUserEdited: analyzed.meal.is_user_edited,
@@ -407,4 +451,410 @@ function toLocalItem(item: {
     fatG: item.fat_g,
     isUserEdited: item.is_user_edited,
   };
+}
+
+export interface GroupPhotoInput {
+  image: PreparedMealImage;
+  capturedAt: string;
+  localDate: string;
+  source: PhotoSource;
+  assetId: string;
+  forceMeal?: boolean;
+  onDeviceVerdict?: string;
+  onDeviceLabels?: { id: string; confidence: number }[];
+  role: "new" | "context";
+  remotePhotoId?: string | null;
+}
+
+export interface GroupImportResult {
+  kind: ImportKind;
+  message: string;
+  retryAfterSeconds?: number;
+  assets: { assetId: string; result: ImportResult }[];
+}
+
+/**
+ * Estimates several photos as one meal.
+ * Context photos are ones already logged; new photos are the ones this pass is adding.
+ * A meal the person already edited keeps their name, items, and calories. The new photo is still attached.
+ */
+export async function importPhotoGroup(
+  db: SQLiteDatabase,
+  input: { photos: GroupPhotoInput[]; candidateMealId?: string | null; held?: ReadonlySet<string> },
+): Promise<GroupImportResult> {
+  const fresh = input.photos.filter((photo) => photo.role === "new");
+  const held = input.held ?? new Set<string>();
+  if ((await readSetting(db, "ai_photo_consent_version")) !== AI_PHOTO_CONSENT_VERSION) {
+    const message = "Agree to photo analysis before sending a meal photo.";
+    return { kind: "consent", message, assets: fresh.map((photo) => ({ assetId: photo.assetId, result: { kind: "consent", message } })) };
+  }
+  const blocked = fresh.find((photo) => inFlight.has(photo.assetId) && !held.has(photo.assetId));
+  if (blocked) {
+    const message = "That photo is already being checked.";
+    return { kind: "duplicate", message, assets: fresh.map((photo) => ({ assetId: photo.assetId, result: { kind: "duplicate", message } })) };
+  }
+  for (const photo of fresh) {
+    if (!held.has(photo.assetId)) inFlight.add(photo.assetId);
+  }
+  try {
+    const context = input.photos.filter((photo) => photo.role === "context").slice(0, PHOTO_LIMITS.maxMealPhotos - 1);
+    const room = Math.max(1, PHOTO_LIMITS.maxMealPhotos - context.length);
+    const ordered = [...context, ...fresh.slice(0, room)];
+    const metadata = {
+      ...(input.candidateMealId ? { candidate_meal_id: input.candidateMealId } : {}),
+      photos: ordered.map((photo) => ({
+        role: photo.role,
+        content_sha256: photo.image.sha256,
+        perceptual_hash: photo.image.dhash,
+        captured_at: photo.capturedAt,
+        local_date: photo.localDate,
+        timezone: deviceTimeZone(),
+        source: photo.source,
+        force_meal: photo.role === "new" && photo.forceMeal === true,
+        upload_to_google_photos: false,
+        ...(photo.onDeviceVerdict ? { on_device_verdict: photo.onDeviceVerdict } : {}),
+        ...(photo.onDeviceLabels ? { on_device_labels: photo.onDeviceLabels } : {}),
+      })),
+    };
+    const analyzed = await api.uploadJpegs<AnalyzePhotoResponse>("/photos/analyze", metadata, ordered.map((photo) => photo.image.bytes));
+    await persistGroupedMeals(db, analyzed, ordered);
+    const assets = fresh.slice(0, room).map((photo) => {
+      const index = ordered.findIndex((item) => item.assetId === photo.assetId && item.role === "new");
+      return { assetId: photo.assetId, result: resultForGroupedPhoto(analyzed, ordered, photo, index) };
+    });
+    const lead = assets.find((item) => item.result.kind === "meal")?.result ?? assets[0]?.result;
+    return { kind: lead?.kind ?? "error", message: lead?.message ?? "The photo could not be sent.", retryAfterSeconds: lead?.retryAfterSeconds, assets };
+  } catch (error) {
+    return groupFailure(db, fresh, error);
+  } finally {
+    for (const photo of fresh) {
+      if (!held.has(photo.assetId)) inFlight.delete(photo.assetId);
+    }
+  }
+}
+
+export interface ClusterPhotoInput {
+  image: PreparedMealImage;
+  capturedAt: string;
+  localDate: string;
+  source: PhotoSource;
+  assetId: string;
+  forceMeal?: boolean;
+  onDeviceVerdict?: string;
+  onDeviceLabels?: { id: string; confidence: number }[];
+}
+
+/**
+ * One scan batch: drop exact duplicates, then estimate each one-hour chunk together,
+ * including photos already logged on a nearby meal when this phone still has the files.
+ */
+export async function importPreparedCluster(db: SQLiteDatabase, photos: readonly ClusterPhotoInput[]): Promise<GroupImportResult> {
+  if ((await readSetting(db, "ai_photo_consent_version")) !== AI_PHOTO_CONSENT_VERSION) {
+    const message = "Agree to photo analysis before sending a meal photo.";
+    return { kind: "consent", message, assets: photos.map((photo) => ({ assetId: photo.assetId, result: { kind: "consent", message } })) };
+  }
+  const assets: { assetId: string; result: ImportResult }[] = [];
+  const pending: (ClusterPhotoInput & { id: string; capturedAtMs: number; contentSha256: string; perceptualHash: string | null })[] = [];
+  for (const photo of photos) {
+    const capturedAtMs = Date.parse(photo.capturedAt);
+    const localMatch = await findLocalDuplicate(db, {
+      assetId: photo.assetId,
+      sha256: photo.image.sha256,
+      dhash: photo.image.dhash,
+      capturedAt: photo.capturedAt,
+      localDate: photo.localDate,
+      forceMeal: photo.forceMeal,
+    });
+    if (localMatch) {
+      if (!localMatch.preserveExistingRow) {
+        const status = localMatch.kind === "duplicate" ? "duplicate" : localMatch.kind === "skipped" ? "excluded" : "ignore";
+        await remember(db, {
+          assetId: photo.assetId,
+          image: photo.image,
+          capturedAt: photo.capturedAt,
+          localDate: photo.localDate,
+          status,
+          photoId: localMatch.remotePhotoId,
+          mealId: localMatch.mealId,
+        });
+      }
+      assets.push({
+        assetId: photo.assetId,
+        result: { kind: localMatch.kind, message: localMatch.message, mealId: localMatch.mealId, remotePhotoId: localMatch.remotePhotoId },
+      });
+      continue;
+    }
+    if (!Number.isFinite(capturedAtMs)) {
+      assets.push({ assetId: photo.assetId, result: { kind: "error", message: "That photo has no capture time." } });
+      continue;
+    }
+    pending.push({ ...photo, id: photo.assetId, capturedAtMs, contentSha256: photo.image.sha256, perceptualHash: photo.image.dhash });
+  }
+  const { kept, dropped } = dedupeMealFrames(pending);
+  for (const drop of dropped) {
+    const message = "That meal photo is already logged.";
+    await remember(db, {
+      assetId: drop.frame.assetId,
+      image: drop.frame.image,
+      capturedAt: drop.frame.capturedAt,
+      localDate: drop.frame.localDate,
+      status: "duplicate",
+      photoId: null,
+      mealId: null,
+    });
+    assets.push({ assetId: drop.frame.assetId, result: { kind: "duplicate", message } });
+  }
+  if (kept.length === 0) {
+    const lead = assets[0]?.result;
+    return { kind: lead?.kind ?? "duplicate", message: lead?.message ?? "That meal photo is already logged.", assets };
+  }
+  const context = await findLoggedMealContext(
+    db,
+    kept.map((photo) => ({ capturedAtMs: photo.capturedAtMs, localDate: photo.localDate, excludeAssetIds: kept.map((item) => item.assetId) })),
+  );
+  const contextPhotos = context ? (await loadContextImages(context.photos)).slice(0, PHOTO_LIMITS.maxMealPhotos - 1) : [];
+  const chunks = chunkMealCluster(kept, Math.max(1, PHOTO_LIMITS.maxMealPhotos - contextPhotos.length));
+  for (const chunk of chunks) {
+    const grouped = await importPhotoGroup(db, {
+      candidateMealId: context?.mealId,
+      photos: [
+        ...contextPhotos,
+        ...chunk.map((photo) => ({
+          image: photo.image,
+          capturedAt: photo.capturedAt,
+          localDate: photo.localDate,
+          source: photo.source,
+          assetId: photo.assetId,
+          forceMeal: photo.forceMeal,
+          onDeviceVerdict: photo.onDeviceVerdict,
+          onDeviceLabels: photo.onDeviceLabels,
+          role: "new" as const,
+        })),
+      ],
+    });
+    const loggedSomething = assets.some((item) => item.result.kind === "meal");
+    if ((grouped.kind === "rate_limited" || grouped.kind === "consent") && !loggedSomething) {
+      return {
+        kind: grouped.kind === "consent" ? "consent" : "rate_limited",
+        message: grouped.message,
+        retryAfterSeconds: grouped.retryAfterSeconds,
+        assets: [],
+      };
+    }
+    assets.push(...grouped.assets);
+    if (grouped.kind === "rate_limited" || grouped.kind === "consent") break;
+  }
+  const lead = assets.find((item) => item.result.kind === "meal")?.result ?? assets[0]?.result;
+  return { kind: lead?.kind ?? "error", message: lead?.message ?? "The photo could not be sent.", assets };
+}
+
+async function loadContextImages(photos: readonly LoggedMealPhoto[]): Promise<GroupPhotoInput[]> {
+  const loaded: GroupPhotoInput[] = [];
+  for (const photo of photos) {
+    if (!photo.uri || !photo.sha256 || !photo.capturedAt || !photo.localDate) continue;
+    try {
+      const bytes = await new File(photo.uri).bytes();
+      loaded.push({
+        image: { uri: photo.uri, bytes, sha256: photo.sha256, dhash: photo.dhash, width: 0, height: 0 },
+        capturedAt: photo.capturedAt,
+        localDate: photo.localDate,
+        source: "device_library",
+        assetId: photo.assetId,
+        role: "context",
+        remotePhotoId: photo.remotePhotoId,
+      });
+    } catch {
+      continue;
+    }
+  }
+  return loaded;
+}
+
+async function persistGroupedMeals(db: SQLiteDatabase, analyzed: AnalyzePhotoResponse, photos: readonly GroupPhotoInput[]): Promise<void> {
+  const meals = analyzed.meals?.length ? analyzed.meals : analyzed.meal ? [analyzed.meal] : [];
+  const seen = new Set<string>();
+  for (const meal of meals) {
+    if (seen.has(meal.id)) continue;
+    seen.add(meal.id);
+    await saveGroupedMeal(db, meal, photos, analyzed);
+  }
+  for (const photo of photos) {
+    if (photo.role !== "new") continue;
+    const index = photos.findIndex((item) => item.assetId === photo.assetId && item.role === "new");
+    const assigned = assignmentFor(analyzed, index, photo);
+    const remote = remoteIdFor(analyzed, photo);
+    const mealId = assigned.outcome === "not_meal" ? null : assigned.mealId;
+    await remember(db, {
+      assetId: photo.assetId,
+      image: photo.image,
+      capturedAt: photo.capturedAt,
+      localDate: photo.localDate,
+      status: assigned.outcome === "not_meal" ? "ignore" : assigned.outcome === "duplicate" ? "duplicate" : "meal",
+      photoId: remote,
+      mealId,
+      classification: assigned.outcome === "not_meal" ? (analyzed.classification ?? "ignore") : "meal",
+      confidence: analyzed.estimate?.confidence ?? null,
+      estimate: buildStoredEstimate(analyzed),
+      aiAt: new Date().toISOString(),
+    });
+  }
+}
+
+/**
+ * Keeps a manual edit that is only on this phone.
+ * The server also refuses to replace a meal once `is_user_edited` is set, and still links the new photo.
+ */
+async function saveGroupedMeal(
+  db: SQLiteDatabase,
+  meal: Meal,
+  photos: readonly GroupPhotoInput[],
+  analyzed: AnalyzePhotoResponse,
+): Promise<void> {
+  const ids = mealPhotoIds(meal);
+  const urls = ids.map((id) => localUriFor(id, analyzed, photos)).filter((uri): uri is string => Boolean(uri));
+  const local = await readMeal(db, meal.id);
+  if (local?.badge === "edited") {
+    await writeServerMeal(db, {
+      id: local.id,
+      localDate: local.localDate,
+      name: local.name,
+      eatenAt: local.eatenAt,
+      caloriesKcal: local.caloriesKcal,
+      proteinG: local.proteinG,
+      carbsG: local.carbsG,
+      fatG: local.fatG,
+      badge: "edited",
+      photoId: local.photoId ?? meal.photo_id,
+      photoIds: ids.length > 0 ? ids : local.photoIds,
+      photoUrls: urls.length > 0 ? urls : local.photoUrls,
+      mealType: meal.meal_type,
+      timezone: meal.timezone,
+      isUserEdited: true,
+      updatedAt: meal.updated_at,
+      items: local.items,
+    });
+    return;
+  }
+  await writeServerMeal(db, {
+    id: meal.id,
+    localDate: meal.local_date,
+    name: meal.name,
+    eatenAt: meal.eaten_at,
+    caloriesKcal: meal.calories_kcal,
+    proteinG: meal.protein_g,
+    carbsG: meal.carbs_g,
+    fatG: meal.fat_g,
+    badge: meal.is_user_edited ? "edited" : "ai",
+    photoId: meal.photo_id,
+    photoIds: ids,
+    photoUrls: urls.length > 0 ? urls : undefined,
+    mealType: meal.meal_type,
+    timezone: meal.timezone,
+    isUserEdited: meal.is_user_edited,
+    updatedAt: meal.updated_at,
+    items: meal.items.filter((item) => !item.deleted_at).map(toLocalItem),
+  });
+}
+
+function resultForGroupedPhoto(analyzed: AnalyzePhotoResponse, photos: readonly GroupPhotoInput[], photo: GroupPhotoInput, index: number): ImportResult {
+  const assigned = assignmentFor(analyzed, index, photo);
+  const remote = remoteIdFor(analyzed, photo);
+  const meal = (analyzed.meals ?? []).find((item) => item.id === assigned.mealId) ?? (analyzed.meal?.id === assigned.mealId ? analyzed.meal : null);
+  const shared = {
+    remotePhotoId: remote,
+    mealId: assigned.mealId,
+    name: meal?.name,
+    kcal: meal?.calories_kcal,
+    classification: (assigned.outcome === "not_meal" ? analyzed.classification ?? "ignore" : "meal") as ImportResult["classification"],
+    confidence: analyzed.estimate?.confidence ?? null,
+    estimate: buildStoredEstimate(analyzed),
+  };
+  if (assigned.outcome === "duplicate") return { kind: "duplicate", message: "That meal photo is already logged.", ...shared };
+  if (assigned.outcome === "not_meal") {
+    const workout = analyzed.classification === "workout";
+    return { kind: "not_meal", message: workout ? "Workout photo recorded." : "That doesn't look like a meal, so it wasn't added.", ...shared };
+  }
+  const primary = meal?.photo_id && remote && meal.photo_id === remote;
+  return {
+    kind: "meal",
+    message: meal ? `Logged ${meal.name}.` : "Meal photo analyzed.",
+    ...shared,
+    ...(primary ? {} : { thumbVariant: photo.assetId }),
+  };
+}
+
+function assignmentFor(
+  analyzed: AnalyzePhotoResponse,
+  index: number,
+  photo: GroupPhotoInput,
+): { mealId: string | null; outcome: "meal" | "attached" | "not_meal" | "duplicate" } {
+  const group = analyzed.groups?.find((entry) => entry.photo_indexes.includes(index));
+  if (group) return { mealId: group.meal_id, outcome: group.outcome };
+  if (photo.role === "context") return { mealId: analyzed.meal?.id ?? null, outcome: "attached" };
+  if (analyzed.outcome === "duplicate") return { mealId: analyzed.meal?.id ?? null, outcome: "duplicate" };
+  if (analyzed.outcome === "not_meal") return { mealId: null, outcome: "not_meal" };
+  return { mealId: analyzed.meal?.id ?? null, outcome: "meal" };
+}
+
+function remoteIdFor(analyzed: AnalyzePhotoResponse, photo: GroupPhotoInput): string | null {
+  return (
+    analyzed.photos?.find((item) => item.content_sha256 === photo.image.sha256)?.id ??
+    (analyzed.photo.content_sha256 === photo.image.sha256 ? analyzed.photo.id : photo.remotePhotoId ?? null)
+  );
+}
+
+function localUriFor(id: string, analyzed: AnalyzePhotoResponse, photos: readonly GroupPhotoInput[]): string | null {
+  const ref = analyzed.photos?.find((item) => item.id === id) ?? (analyzed.photo.id === id ? analyzed.photo : null);
+  if (ref) {
+    const local = photos.find((photo) => photo.image.sha256 === ref.content_sha256);
+    if (local) return local.image.uri;
+  }
+  return photos.find((photo) => photo.remotePhotoId === id)?.image.uri ?? null;
+}
+
+async function groupFailure(db: SQLiteDatabase, fresh: readonly GroupPhotoInput[], error: unknown): Promise<GroupImportResult> {
+  if (error instanceof OfflineError) {
+    for (const photo of fresh) {
+      await remember(db, {
+        assetId: photo.assetId,
+        image: photo.image,
+        capturedAt: photo.capturedAt,
+        localDate: photo.localDate,
+        status: "pending",
+        photoId: null,
+        mealId: null,
+      });
+    }
+    const message = "You're offline. fitlogr will send this photo when you reconnect.";
+    return { kind: "offline", message, assets: fresh.map((photo) => ({ assetId: photo.assetId, result: { kind: "offline", message } })) };
+  }
+  if (error instanceof SessionExpired) throw error;
+  if (error instanceof ApiError && error.status === 429) {
+    const wait = error.retryAfterSeconds ?? 60;
+    const message = rateLimitMessage(wait);
+    return {
+      kind: "rate_limited",
+      message,
+      retryAfterSeconds: wait,
+      assets: fresh.map((photo) => ({ assetId: photo.assetId, result: { kind: "rate_limited", message, retryAfterSeconds: wait } })),
+    };
+  }
+  if (error instanceof ApiError && error.code === "AI_CONSENT_REQUIRED") {
+    await writeSetting(db, "ai_photo_consent_pending", "1");
+    const message = "Agree to photo analysis before sending a meal photo.";
+    return { kind: "consent", message, assets: fresh.map((photo) => ({ assetId: photo.assetId, result: { kind: "consent", message } })) };
+  }
+  const message = error instanceof ApiError ? error.message : `The photo could not be sent. ${errorText(error)}`;
+  for (const photo of fresh) {
+    await remember(db, {
+      assetId: photo.assetId,
+      image: photo.image,
+      capturedAt: photo.capturedAt,
+      localDate: photo.localDate,
+      status: "error",
+      photoId: null,
+      mealId: null,
+    });
+  }
+  return { kind: "error", message, assets: fresh.map((photo) => ({ assetId: photo.assetId, result: { kind: "error", message } })) };
 }

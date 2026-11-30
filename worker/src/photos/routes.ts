@@ -4,7 +4,7 @@ import { currentAuth, requireAuth } from "../auth/middleware";
 import { ApiError, errorBody, readJson, requireDb } from "../http";
 import type { AppEnv } from "../types";
 import { createPickerSession, importPickerSession, pickerSessionStatus } from "./picker";
-import { RateLimitError, analyzeUploadedPhoto, checkPhotoHashes, excludePhoto, freshPhotoUrl, retryGoogleUpload } from "./service";
+import { RateLimitError, analyzeUploadedPhoto, analyzeUploadedPhotos, checkPhotoHashes, excludePhoto, freshPhotoUrl, retryGoogleUpload } from "./service";
 
 export function registerPhotoRoutes(app: Hono<AppEnv>): void {
   app.post("/api/photos/picker/sessions", requireAuth(), async (c) => {
@@ -47,18 +47,28 @@ export function registerPhotoRoutes(app: Hono<AppEnv>): void {
     } catch {
       throw new ApiError(400, "VALIDATION_ERROR", "Photo upload must be multipart form data");
     }
+    const images = form.getAll("images").filter((value): value is File => value instanceof File);
     const image = form.get("image");
-    if (!(image instanceof File)) throw new ApiError(400, "VALIDATION_ERROR", "image is required");
     const metadata = await readMetadata(form.get("metadata"));
+    const userId = currentAuth(c.get("auth")).userId;
     try {
-      const result = await analyzeUploadedPhoto(
-        requireDb(c.env.DB),
-        c.env,
-        c.get("deps"),
-        currentAuth(c.get("auth")).userId,
-        { bytes: new Uint8Array(await image.arrayBuffer()), type: image.type },
-        metadata,
-      );
+      const result = images.length > 0
+        ? await analyzeUploadedPhotos(
+            requireDb(c.env.DB),
+            c.env,
+            c.get("deps"),
+            userId,
+            await Promise.all(images.map(async (file) => ({ bytes: new Uint8Array(await file.arrayBuffer()), type: file.type }))),
+            metadata,
+          )
+        : await analyzeUploadedPhoto(
+            requireDb(c.env.DB),
+            c.env,
+            c.get("deps"),
+            userId,
+            await jpegFile(image),
+            metadata,
+          );
       return c.json(result.body, result.status);
     } catch (error) {
       if (error instanceof RateLimitError) {
@@ -103,6 +113,11 @@ export function registerPhotoRoutes(app: Hono<AppEnv>): void {
 function requireSessionId(value: string): string {
   if (!/^[A-Za-z0-9_-]{6,200}$/.test(value)) throw new ApiError(400, "VALIDATION_ERROR", "Picker session is not valid");
   return value;
+}
+
+async function jpegFile(value: unknown): Promise<{ bytes: Uint8Array; type: string }> {
+  if (!(value instanceof File)) throw new ApiError(400, "VALIDATION_ERROR", "image is required");
+  return { bytes: new Uint8Array(await value.arrayBuffer()), type: value.type };
 }
 
 async function readMetadata(value: File | string | null): Promise<unknown> {

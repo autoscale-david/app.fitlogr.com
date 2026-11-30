@@ -1,6 +1,6 @@
 import Constants from "expo-constants";
 import type { AuthSessionResponse, AuthRefreshResponse, MeResponse, Settings, SyncChangesResponse } from "@fitlogr/shared";
-import { errorText, isTransportFailure, multipartJpeg } from "./photos/multipart";
+import { errorText, isTransportFailure, multipartJpeg, multipartJpegs } from "./photos/multipart";
 import { clearSession, readSession, saveSession } from "./session";
 
 export class ApiError extends Error {
@@ -143,10 +143,16 @@ export const api = {
   send: apiRequest,
   upload: apiForm,
   uploadJpeg,
+  uploadJpegs,
 };
 
 export async function uploadJpeg<T>(path: string, metadata: unknown, jpeg: Uint8Array): Promise<T> {
   const { body, contentType } = multipartJpeg(metadata, jpeg);
+  return sendBytes<T>(path, body, contentType, false, false);
+}
+
+export async function uploadJpegs<T>(path: string, metadata: unknown, jpegs: readonly Uint8Array[]): Promise<T> {
+  const { body, contentType } = multipartJpegs(metadata, jpegs, "images");
   return sendBytes<T>(path, body, contentType, false, false);
 }
 

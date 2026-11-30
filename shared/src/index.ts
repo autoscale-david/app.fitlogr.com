@@ -112,6 +112,7 @@ export {
 } from "./schemas/index";
 export {
   AI_PHOTO_CONSENT_VERSION,
+  AnalyzePhotoGroupSchema,
   AnalyzePhotoMetadataSchema,
   AnalyzePhotoResponseSchema,
   CheckHashesRequestSchema,
@@ -134,11 +135,16 @@ export {
   isConfirmedMeal,
   localCaptureFromExif,
   matchHash,
+  parseMealGroupVision,
   totalsFromVisionItems,
 } from "./photos";
 export type {
+  AnalyzeGroupPhoto,
+  AnalyzePhotoGroup,
+  AnalyzePhotoGroupAssignment,
   AnalyzePhotoMetadata,
   AnalyzePhotoResponse,
+  ParsedMealGroup,
   CheckHashItem,
   CheckHashResult,
   CheckHashesRequest,
@@ -161,6 +167,15 @@ export type {
   PhotoUrlResponse,
   PhotoUrlStatus,
 } from "./photos";
+export {
+  SAME_MEAL_WINDOW_MS,
+  chunkMealCluster,
+  clusterMealPhotos,
+  dedupeMealFrames,
+  mealPhotoIds,
+  nearestLoggedMeal,
+} from "./mealGroups";
+export type { DroppedMealFrame, MealPhotoStamp } from "./mealGroups";
 export { alertsForPass } from "./logAlerts";
 export type { AlertMeal, LogAlert } from "./logAlerts";
 export { PHOTO_TRIAGE_POLICY, sendsForAnalysis, triage } from "./photoTriage";

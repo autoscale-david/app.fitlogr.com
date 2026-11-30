@@ -136,6 +136,15 @@ export async function exportAccount(db: D1Database, userId: string, now: Date): 
     )
     .bind(userId)
     .all<ItemRow>();
+  const linkedPhotos = await db
+    .prepare(
+      `SELECT mp.meal_id, mp.photo_id
+       FROM meal_photos mp
+       JOIN meals m ON m.id = mp.meal_id AND m.user_id = ?
+       ORDER BY mp.sort_order, mp.created_at`,
+    )
+    .bind(userId)
+    .all<{ meal_id: string; photo_id: string }>();
   const photos = await db
     .prepare(
       `SELECT id, content_sha256, perceptual_hash, captured_at, local_date, timezone, source, status, is_meal,
@@ -185,6 +194,12 @@ export async function exportAccount(db: D1Database, userId: string, now: Date): 
     });
     itemsByMeal.set(item.meal_id, list);
   }
+  const photoIdsByMeal = new Map<string, string[]>();
+  for (const link of linkedPhotos.results) {
+    const list = photoIdsByMeal.get(link.meal_id) ?? [];
+    list.push(link.photo_id);
+    photoIdsByMeal.set(link.meal_id, list);
+  }
 
   return {
     exported_at: nowIso(now),
@@ -208,6 +223,9 @@ export async function exportAccount(db: D1Database, userId: string, now: Date): 
       updated_at: meal.updated_at,
       deleted_at: meal.deleted_at,
       photo_id: meal.photo_id,
+      photo_ids: photoIdsForExport(meal.id, meal.photo_id, photoIdsByMeal),
+      photo_url: null,
+      photo_urls: [],
       items: itemsByMeal.get(meal.id) ?? [],
     })),
     photos: photos.results.map((photo) => ({
@@ -247,4 +265,10 @@ export async function exportAccount(db: D1Database, userId: string, now: Date): 
     })),
     daily_summaries: summaries.results,
   };
+}
+
+function photoIdsForExport(mealId: string, photoId: string | null, linked: Map<string, string[]>): string[] {
+  const ids = (linked.get(mealId) ?? []).slice();
+  if (photoId && !ids.includes(photoId)) ids.unshift(photoId);
+  return ids;
 }

@@ -1,4 +1,4 @@
-import { MealVisionSchema, type MealVision } from "@fitlogr/shared";
+import { MealVisionSchema, parseMealGroupVision, type MealVision, type ParsedMealGroup } from "@fitlogr/shared";
 import type { Env } from "../env";
 import { ApiError } from "../http";
 
@@ -35,6 +35,20 @@ Use this exact JSON key order so you verify visual evidence before choosing numb
 - Ground protein_g, carbs_g, fat_g, and calories_kcal in USDA FoodData Central densities for estimated_grams, and verify each item satisfies calories_kcal ≈ 4*protein_g + 4*carbs_g + 9*fat_g.
 
 4. reason is one short sentence explaining the classification.`;
+
+export function groupVisionPrompt(imageCount: number): string {
+  return `You compare ${imageCount} photos for a nutrition log and estimate calories. They were taken within one hour. Reply with JSON only, no markdown fences or extra text.
+{"same_meal":boolean,"groups":[{"photo_indexes":number[],"classification":"meal"|"workout"|"ignore","is_meal":boolean,"confidence":number,"meal_name":string|null,"suggested_meal_type":"breakfast"|"lunch"|"dinner"|"snack"|"meal"|null,"notes":string|null,"reason":string,"burn_kcal":number|null,"items":[{"name":string,"quantity":number,"unit":string,"estimated_grams":number|null,"protein_g":number,"carbs_g":number,"fat_g":number,"calories_kcal":number,"confidence":number}]}]}
+
+The photos are attached in order. Photo index 0 is the first image.
+
+1. same_meal is true only when the photos are one dining session: the same table or setting, overlapping dishes, a different camera angle, or extra dishes from that same sitting. A second angle of the same dinner is the same meal. Lunch and an unrelated snack are different meals even if both were taken within the hour.
+2. If same_meal is true, return exactly one group and list every photo index in photo_indexes. Deduplicate dishes visible from more than one angle: count a shared dish once, and include a dish that appears in only one photo. Return one meal_name and one items list for the whole meal. Do not add a second copy of a dish just because another photo shows it.
+3. If same_meal is false, return one group per distinct meal. Put each photo index in exactly one group, with that meal's own items.
+4. classification "meal" is only actual edible food or a caloric drink. "workout" is only an exercise console showing calories burned above 0. Everything else is "ignore" with items [].
+5. For a meal, estimate each food once from the plate, cup, and utensils you can see. Use realistic cooked portions and visible fats or sauces. Ground protein_g, carbs_g, fat_g, and calories_kcal so calories_kcal is about 4*protein_g + 4*carbs_g + 9*fat_g.
+6. reason is one short sentence.`;
+}
 
 export interface VisionConfig {
   apiKey: string;
@@ -83,13 +97,39 @@ export async function analyzeMealVision(
   image: Uint8Array,
 ): Promise<{ analysis: MealVision; attempts: VisionAttempt[] }> {
   const attempts: VisionAttempt[] = [];
-  const primary = await runModel(fetchImpl, config, image, config.model, false);
-  attempts.push(primary);
+  const primary = await runModel(fetchImpl, config, [image], config.model, false);
+  attempts.push(primary.attempt);
   if (primary.analysis) return { analysis: primary.analysis, attempts };
   if (config.fallbackModel && config.fallbackModel !== config.model) {
-    const fallback = await runModel(fetchImpl, config, image, config.fallbackModel, true);
-    attempts.push(fallback);
+    const fallback = await runModel(fetchImpl, config, [image], config.fallbackModel, true);
+    attempts.push(fallback.attempt);
     if (fallback.analysis) return { analysis: fallback.analysis, attempts };
+  }
+  throw new VisionFailed(attempts);
+}
+
+export async function analyzeMealGroupVision(
+  fetchImpl: typeof fetch,
+  config: VisionConfig,
+  images: readonly Uint8Array[],
+): Promise<{ parsed: ParsedMealGroup; attempts: VisionAttempt[] }> {
+  if (images.length === 1 && images[0]) {
+    const single = await analyzeMealVision(fetchImpl, config, images[0]);
+    return {
+      parsed: { sameMeal: true, groups: [{ photoIndexes: [0], vision: single.analysis }], unassigned: [] },
+      attempts: single.attempts,
+    };
+  }
+  const attempts: VisionAttempt[] = [];
+  const primary = await runModel(fetchImpl, config, images, config.model, false);
+  attempts.push(primary.attempt);
+  const primaryParsed = primary.json ? parseMealGroupVision(primary.json, images.length) : null;
+  if (primaryParsed) return { parsed: primaryParsed, attempts };
+  if (config.fallbackModel && config.fallbackModel !== config.model) {
+    const fallback = await runModel(fetchImpl, config, images, config.fallbackModel, true);
+    attempts.push(fallback.attempt);
+    const fallbackParsed = fallback.json ? parseMealGroupVision(fallback.json, images.length) : null;
+    if (fallbackParsed) return { parsed: fallbackParsed, attempts };
   }
   throw new VisionFailed(attempts);
 }
@@ -97,10 +137,10 @@ export async function analyzeMealVision(
 async function runModel(
   fetchImpl: typeof fetch,
   config: VisionConfig,
-  image: Uint8Array,
+  images: readonly Uint8Array[],
   model: string,
   fallbackUsed: boolean,
-): Promise<VisionAttempt> {
+): Promise<{ attempt: VisionAttempt; analysis: MealVision | null; json: unknown | null }> {
   const started = Date.now();
   const attempt = (status: VisionAttempt["status"], analysis: MealVision | null, usage?: Usage): VisionAttempt => ({
     model,
@@ -115,24 +155,32 @@ async function runModel(
 
   let response: Response;
   try {
-    response = await fetchImpl(`${config.baseUrl}/chat/completions`, visionCompletionInit(config, model, image));
+    response = await fetchImpl(`${config.baseUrl}/chat/completions`, visionCompletionInit(config, model, images));
   } catch {
-    return attempt("upstream_error", null);
+    return { attempt: attempt("upstream_error", null), analysis: null, json: null };
   }
-  if (!response.ok) return attempt("upstream_error", null);
+  if (!response.ok) return { attempt: attempt("upstream_error", null), analysis: null, json: null };
 
   let payload: unknown;
   try {
     payload = await response.json();
   } catch {
-    return attempt("schema_error", null);
+    return { attempt: attempt("schema_error", null), analysis: null, json: null };
   }
   const usage = readUsage(payload);
   const json = modelJsonFromCompletion(payload);
-  if (!json) return attempt("schema_error", null, usage);
+  if (!json) return { attempt: attempt("schema_error", null, usage), analysis: null, json: null };
+  if (images.length > 1) {
+    const grouped = parseMealGroupVision(json, images.length);
+    return {
+      attempt: attempt(grouped ? "ok" : "schema_error", grouped?.groups[0]?.vision ?? null, usage),
+      analysis: grouped?.groups[0]?.vision ?? null,
+      json: grouped ? json : null,
+    };
+  }
   const parsed = MealVisionSchema.safeParse(json);
-  if (!parsed.success) return attempt("schema_error", null, usage);
-  return attempt("ok", parsed.data, usage);
+  if (!parsed.success) return { attempt: attempt("schema_error", null, usage), analysis: null, json: null };
+  return { attempt: attempt("ok", parsed.data, usage), analysis: parsed.data, json };
 }
 
 interface Usage {
@@ -178,7 +226,16 @@ function numberOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-export function visionCompletionInit(config: VisionConfig, model: string, image: Uint8Array): RequestInit {
+export function visionCompletionInit(config: VisionConfig, model: string, image: Uint8Array | readonly Uint8Array[]): RequestInit {
+  const images = image instanceof Uint8Array ? [image] : [...image];
+  const grouped = images.length > 1;
+  const content: Array<{ type: string; text?: string; image_url?: { url: string } }> = grouped
+    ? [{ type: "text", text: groupVisionPrompt(images.length) }]
+    : [{ type: "text", text: VISION_PROMPT }];
+  images.forEach((bytes, index) => {
+    if (grouped) content.push({ type: "text", text: `Photo index ${index}.` });
+    content.push({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${bytesToBase64(bytes)}` } });
+  });
   return {
     method: "POST",
     headers: {
@@ -190,18 +247,10 @@ export function visionCompletionInit(config: VisionConfig, model: string, image:
     body: JSON.stringify({
       model,
       temperature: 0,
-      max_tokens: 2048,
+      max_tokens: grouped ? 4096 : 2048,
       response_format: { type: "json_object" },
       provider: { data_collection: "deny" },
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "text", text: VISION_PROMPT },
-            { type: "image_url", image_url: { url: `data:image/jpeg;base64,${bytesToBase64(image)}` } },
-          ],
-        },
-      ],
+      messages: [{ role: "user", content }],
     }),
     signal: AbortSignal.timeout(VISION_TIMEOUT_MS),
   };

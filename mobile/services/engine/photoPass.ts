@@ -4,7 +4,7 @@ import { readRuntimeDiagnostics } from "../diagnostics";
 import { isExpoGo } from "../expoGo";
 import { readSetting, writeSetting } from "../db";
 import { libraryAccess, prepareLibraryPhoto, walkLibraryPhotos, type LibraryAccess } from "../photos/library";
-import { importPreparedPhoto, type ImportResult } from "../photos/upload";
+import { importPreparedCluster, importPreparedPhoto, type ImportResult } from "../photos/upload";
 import { loadAuditMap, saveAuditRow } from "./audit";
 import { CLASSIFIER_POLICY_VERSION, decideLabels, getClassifier } from "./classifier";
 import { runPipeline, type AnalyzeOutcome, type PipelineCounts, type PipelinePhoto, type PipelineResult } from "./pipeline";
@@ -161,6 +161,58 @@ export async function runPhotoPipeline(
       report();
       return outcome;
     },
+    analyzeCluster: async (items) => {
+      if (options.signal?.aborted) return { kind: "paused" };
+      const prepared = [];
+      for (const item of items) {
+        if (options.signal?.aborted) return { kind: "paused" };
+        prepared.push({
+          image: await prepareLibraryPhoto(item.photo.id),
+          capturedAt: new Date(item.photo.capturedAtMs).toISOString(),
+          localDate: item.row.captureDate || localDateISO(new Date(item.photo.capturedAtMs)),
+          source: "device_library" as const,
+          assetId: item.photo.id,
+          onDeviceVerdict: item.row.verdict ?? undefined,
+          onDeviceLabels: item.row.labels,
+        });
+      }
+      const grouped = await importPreparedCluster(db, prepared);
+      if (grouped.kind === "rate_limited") {
+        return { kind: "rate_limited" as const, retryAfterSeconds: grouped.retryAfterSeconds, message: grouped.message };
+      }
+      if (grouped.kind === "consent") return { kind: "paused" as const, message: grouped.message };
+      const byId = new Map(grouped.assets.map((asset) => [asset.assetId, asset.result]));
+      const seenMeals = new Set<string>();
+      const outcomes = [];
+      for (const item of items) {
+        const result = byId.get(item.photo.id);
+        if (!result) break;
+        const outcome = mapImport(result);
+        if (outcome.kind === "meal" && outcome.mealId) {
+          const image = prepared.find((photo) => photo.assetId === item.photo.id);
+          if (image) {
+            const thumb = await copyMealThumb(image.image.uri, outcome.mealId, result.thumbVariant);
+            if (thumb) thumbs.set(item.photo.id, thumb);
+          }
+          if (!seenMeals.has(outcome.mealId)) {
+            seenMeals.add(outcome.mealId);
+            live.meals += 1;
+          }
+          options.onMeal?.();
+        }
+        if (outcome.kind === "error") live.errors += 1;
+        if (outcome.kind !== "paused" && outcome.kind !== "rate_limited") live.analysed += 1;
+        await debugLog(db, {
+          area: "scan",
+          message: scanDecision(result, item.row.captureDate),
+          detail: { assetId: item.photo.id, kind: result.kind, localDate: item.row.captureDate, mealId: result.mealId ?? null },
+        });
+        outcomes.push(outcome);
+        if (outcome.kind === "rate_limited" || outcome.kind === "paused") break;
+      }
+      report();
+      return { kind: "done" as const, outcomes };
+    },
     toLocalDate: (ms) => localDateISO(new Date(ms)),
   });
   for (const [id, row] of rows) {
@@ -236,7 +288,7 @@ async function analyzePhoto(
     onDeviceLabels: row.labels,
   });
   if (result.kind === "meal" && result.mealId) {
-    const thumb = await copyMealThumb(prepared.uri, result.mealId);
+    const thumb = await copyMealThumb(prepared.uri, result.mealId, result.thumbVariant);
     if (thumb) thumbs.set(photo.id, thumb);
     onMeal?.();
   }

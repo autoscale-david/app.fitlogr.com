@@ -30,6 +30,9 @@ let pending: { nonce: string; sub: string; email: string; name: string; refreshT
 let refreshMode: "ok" | "revoked" = "ok";
 let mediaMode: "ok" | "missing" | "quota" = "ok";
 let visionMode: "meal" | "not_meal" | "workout" | "ignore" | "bad_json" = "meal";
+let groupMode: "same" | "split" = "same";
+let lastVisionPrompt = "";
+let lastVisionImages = 0;
 let burstLimit: string | undefined;
 let openRouterCalls = 0;
 let uploadCalls = 0;
@@ -56,6 +59,9 @@ beforeEach(() => {
   refreshMode = "ok";
   mediaMode = "ok";
   visionMode = "meal";
+  groupMode = "same";
+  lastVisionPrompt = "";
+  lastVisionImages = 0;
   burstLimit = undefined;
   openRouterCalls = 0;
   uploadCalls = 0;
@@ -77,6 +83,8 @@ describe("meal photo analysis", () => {
     expect(created.meal.is_user_edited).toBe(false);
     expect(created.meal.is_ai_estimate).toBe(true);
     expect(created.meal.photo_id).toBe(created.photo.id);
+    expect(created.meal.photo_ids).toEqual([created.photo.id]);
+    expect(created.meal.photo_url).toBeNull();
     expect(created.photo.google_media_item_id).toBeTruthy();
     expect(created.meal).not.toHaveProperty("total_calories");
 
@@ -349,6 +357,91 @@ describe("meal photo analysis", () => {
     expect(limited.headers.get("retry-after")).toBeTruthy();
     expect(openRouterCalls).toBe(0);
   });
+
+  it("estimates two angles as one meal and keeps a single image request working", async () => {
+    const user = await signIn("group");
+    await consent(user.access_token);
+    groupMode = "same";
+    const first = jpeg(21);
+    const second = jpeg(22);
+    const response = await analyzeGroup(user.access_token, [
+      { image: first, dhash: "aaaaaaaaaaaaaaaa", capturedAt: "2026-11-23T19:30:00.000Z" },
+      { image: second, dhash: "bbbbbbbbbbbbbbbb", capturedAt: "2026-11-23T19:42:00.000Z" },
+    ]);
+    expect(response.status).toBe(201);
+    const body = await response.json();
+    expect(lastVisionImages).toBe(2);
+    expect(lastVisionPrompt).toContain("Deduplicate dishes");
+    expect(lastVisionPrompt).toContain("same_meal");
+    expect(body.same_meal).toBe(true);
+    expect(body.meals).toHaveLength(1);
+    expect(body.meal.photo_ids).toHaveLength(2);
+    expect(body.meal.photo_id).toBe(body.meal.photo_ids[0]);
+    expect(body.meal.photo_url).toBeNull();
+    expect(body.meal.items.map((item: { name: string }) => item.name)).toEqual(["Edamame", "Karaage", "Agedashi tofu"]);
+    const links = await database.prepare("SELECT photo_id FROM meal_photos WHERE meal_id = ? ORDER BY sort_order").bind(body.meal.id).all<{ photo_id: string }>();
+    expect(links.results.map((row) => row.photo_id)).toEqual(body.meal.photo_ids);
+    expect(openRouterCalls).toBe(1);
+
+    const single = await analyze(user.access_token, jpeg(23), "cccccccccccccccc");
+    expect(single.status).toBe(201);
+    expect(lastVisionImages).toBe(1);
+    expect(lastVisionPrompt).toContain("You classify one photo");
+  });
+
+  it("logs separate meals when the model says the photos are not the same meal", async () => {
+    const user = await signIn("split");
+    await consent(user.access_token);
+    groupMode = "split";
+    const response = await analyzeGroup(user.access_token, [
+      { image: jpeg(24), dhash: "dddddddddddddddd", capturedAt: "2026-11-23T19:30:00.000Z" },
+      { image: jpeg(25), dhash: "eeeeeeeeeeeeeeee", capturedAt: "2026-11-23T20:10:00.000Z" },
+    ]);
+    expect(response.status).toBe(201);
+    const body = await response.json();
+    expect(body.same_meal).toBe(false);
+    expect(body.meals).toHaveLength(2);
+    expect(body.meals.map((meal: { name: string }) => meal.name).sort()).toEqual(["Lunch", "Snack"]);
+    const meals = await database.prepare("SELECT COUNT(*) AS n FROM meals WHERE user_id = ? AND deleted_at IS NULL").bind(user.userId).first<{ n: number }>();
+    expect(meals?.n).toBe(2);
+  });
+
+  it("attaches a later photo without replacing a meal the person already edited", async () => {
+    const user = await signIn("edited");
+    await consent(user.access_token);
+    const created = await (await analyze(user.access_token, jpeg(26), "1111111111111111")).json();
+    const patched = await app.request(
+      `https://fitlogr.com/api/meals/${created.meal.id}`,
+      {
+        method: "PATCH",
+        headers: { authorization: `Bearer ${user.access_token}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "My izakaya",
+          items: [{ name: "Edamame", calories_kcal: 120, protein_g: 10, carbs_g: 8, fat_g: 5 }],
+        }),
+      },
+      env(),
+    );
+    expect(patched.status).toBe(200);
+    groupMode = "same";
+    const response = await analyzeGroup(
+      user.access_token,
+      [
+        { image: jpeg(26), dhash: "1111111111111111", capturedAt: "2026-11-23T19:30:00.000Z", role: "context" },
+        { image: jpeg(27), dhash: "2222222222222222", capturedAt: "2026-11-23T19:48:00.000Z", role: "new" },
+      ],
+      created.meal.id,
+    );
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.meal.id).toBe(created.meal.id);
+    expect(body.meal.name).toBe("My izakaya");
+    expect(body.meal.calories_kcal).toBe(120);
+    expect(body.meal.is_user_edited).toBe(true);
+    expect(body.meal.photo_ids).toHaveLength(2);
+    expect(body.meal.photo_id).toBe(created.photo.id);
+    expect(body.meal.items.map((item: { name: string }) => item.name)).toEqual(["Edamame"]);
+  });
 });
 
 async function signIn(name: string) {
@@ -422,6 +515,54 @@ async function googleUpload(token: string, photoId: string, image: Uint8Array) {
   return app.request(
     `https://fitlogr.com/api/photos/${photoId}/google-upload`,
     { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form },
+    env(),
+  );
+}
+
+async function analyzeGroup(
+  token: string,
+  photos: { image: Uint8Array; dhash: string; capturedAt: string; role?: "new" | "context" }[],
+  candidateMealId?: string,
+) {
+  const metadata = {
+    candidate_meal_id: candidateMealId,
+    photos: await Promise.all(
+      photos.map(async (photo) => ({
+        role: photo.role ?? "new",
+        content_sha256: await sha256HexBytes(photo.image),
+        perceptual_hash: photo.dhash,
+        captured_at: photo.capturedAt,
+        local_date: "2026-11-23",
+        timezone: "America/Los_Angeles",
+        source: "manual" as const,
+        upload_to_google_photos: false,
+      })),
+    ),
+  };
+  const boundary = "----fitlogrgroup";
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  chunks.push(encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="metadata"\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(metadata)}\r\n`));
+  for (const photo of photos) {
+    chunks.push(encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="images"; filename="meal.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`));
+    chunks.push(photo.image);
+    chunks.push(encoder.encode("\r\n"));
+  }
+  chunks.push(encoder.encode(`--${boundary}--\r\n`));
+  const length = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const body = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return app.request(
+    "https://fitlogr.com/api/photos/analyze",
+    {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": `multipart/form-data; boundary=${boundary}` },
+      body,
+    },
     env(),
   );
 }
@@ -507,8 +648,51 @@ async function mockFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
   if (url === "https://openrouter.ai/api/v1/chat/completions") {
     openRouterCalls += 1;
     const body = JSON.parse(String(init?.body ?? "{}"));
+    const content = body.messages?.[0]?.content;
+    const parts = Array.isArray(content) ? content : [];
+    lastVisionImages = parts.filter((part: { type?: string }) => part?.type === "image_url").length;
+    lastVisionPrompt = parts.find((part: { type?: string; text?: string }) => part?.type === "text")?.text ?? "";
     const authorization = new Headers(init?.headers).get("authorization");
     if (authorization !== "Bearer test-openrouter-key") return new Response("unauthorized", { status: 401 });
+    if (lastVisionImages > 1) {
+      const mealGroup = (indexes: number[], name: string, food: { name: string; calories_kcal: number }) => ({
+        photo_indexes: indexes,
+        classification: "meal",
+        is_meal: true,
+        confidence: 0.91,
+        meal_name: name,
+        suggested_meal_type: "dinner",
+        notes: null,
+        reason: "Same table.",
+        burn_kcal: null,
+        items: [{ ...food, quantity: 1, unit: "serving", estimated_grams: 120, protein_g: 8, carbs_g: 6, fat_g: 4, confidence: 0.8 }],
+      });
+      const payload = groupMode === "split"
+        ? { same_meal: false, groups: [mealGroup([0], "Lunch", { name: "Ramen", calories_kcal: 640 }), mealGroup([1], "Snack", { name: "Cookie", calories_kcal: 180 })] }
+        : {
+            same_meal: true,
+            groups: [{
+              photo_indexes: Array.from({ length: lastVisionImages }, (_, index) => index),
+              classification: "meal",
+              is_meal: true,
+              confidence: 0.91,
+              meal_name: "Izakaya dinner",
+              suggested_meal_type: "dinner",
+              notes: null,
+              reason: "Same table, two angles.",
+              burn_kcal: null,
+              items: [
+                { name: "Edamame", quantity: 1, unit: "bowl", estimated_grams: 120, calories_kcal: 180, protein_g: 12, carbs_g: 14, fat_g: 8, confidence: 0.8 },
+                { name: "Karaage", quantity: 1, unit: "plate", estimated_grams: 160, calories_kcal: 420, protein_g: 32, carbs_g: 18, fat_g: 24, confidence: 0.8 },
+                { name: "Agedashi tofu", quantity: 1, unit: "bowl", estimated_grams: 140, calories_kcal: 220, protein_g: 12, carbs_g: 16, fat_g: 12, confidence: 0.8 },
+              ],
+            }],
+          };
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify(payload) } }],
+        usage: { prompt_tokens: 80, completion_tokens: 40, cost: 0.00008 },
+      });
+    }
     if (visionMode === "bad_json" && body.model === "google/gemini-2.5-flash-lite") {
       return Response.json({ choices: [{ message: { content: "not-json" } }], usage: { prompt_tokens: 11, completion_tokens: 1 } });
     }

@@ -1,5 +1,5 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import { caloriePlanFromApi, caloriePlanToApi, clampMaintenance } from "@fitlogr/shared";
+import { caloriePlanFromApi, caloriePlanToApi, clampMaintenance, mealPhotoIds } from "@fitlogr/shared";
 import type { Goals, MealItemRecord, MealRecord } from "./db";
 import { deleteSyncedWeight, readGoals, readSetting, removeMeal, writeGoals, writeServerMeal, writeSetting, writeSyncedWeight } from "./db";
 import { deviceTimeZone, localDateISO } from "./dates";
@@ -186,6 +186,7 @@ async function pullChanges(db: SQLiteDatabase): Promise<void> {
           fatG: meal.fat_g,
           badge: meal.is_user_edited ? "edited" : "ai",
           photoId: meal.photo_id,
+          photoIds: mealPhotoIds(meal),
           mealType: meal.meal_type,
           timezone: meal.timezone,
           isUserEdited: meal.is_user_edited,

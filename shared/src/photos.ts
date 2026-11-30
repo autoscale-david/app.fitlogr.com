@@ -20,6 +20,10 @@ export const PHOTO_LIMITS = {
   nearDuplicateWindowMs: 15 * 60 * 1000,
   /** Two photos captured this close together are one moment (a burst, or the same photo from another source). */
   sameMomentMs: 2000,
+  /** Distinct food photos taken this close together on the same local date are candidates for one meal. */
+  sameMealWindowMs: 60 * 60 * 1000,
+  /** Most photos sent in one multi-image meal estimate. */
+  maxMealPhotos: 6,
   mealConfidenceMin: 0.55,
   /** Picked Google Photos handled per import request, so one request stays inside Worker limits. */
   pickerPageSize: 5,
@@ -123,6 +127,90 @@ const VisionObjectSchema = z
 export const MealVisionSchema = z.preprocess(normalizeVision, VisionObjectSchema);
 export type MealVision = z.infer<typeof VisionObjectSchema>;
 
+export interface ParsedMealGroup {
+  sameMeal: boolean;
+  groups: { photoIndexes: number[]; vision: MealVision }[];
+  /** Photo indexes the model left out of a split. The caller estimates those one at a time. */
+  unassigned: number[];
+}
+
+/**
+ * Reads a multi-photo vision payload. A single-photo MealVision object is treated as one meal
+ * covering every image, so a model that ignores the group shape still returns a usable estimate.
+ * When `same_meal` is true, dishes are collapsed to one list (same name kept once).
+ */
+export function parseMealGroupVision(input: unknown, imageCount: number): ParsedMealGroup | null {
+  const count = Math.max(0, Math.floor(imageCount));
+  if (count < 1 || count > PHOTO_LIMITS.maxMealPhotos) return null;
+  const record = asRecord(input);
+  if (!record || !Array.isArray(record.groups)) {
+    const single = MealVisionSchema.safeParse(input);
+    if (!single.success) return null;
+    return { sameMeal: true, groups: [{ photoIndexes: indexRange(count), vision: single.data }], unassigned: [] };
+  }
+  const parsedGroups: { photoIndexes: number[]; vision: MealVision }[] = [];
+  for (const group of record.groups) {
+    if (!group || typeof group !== "object") continue;
+    const raw = group as Record<string, unknown>;
+    const indexes = normalizeIndexes(raw.photo_indexes, count);
+    if (indexes.length === 0) continue;
+    const vision = MealVisionSchema.safeParse(raw);
+    if (!vision.success) continue;
+    parsedGroups.push({ photoIndexes: indexes, vision: vision.data });
+  }
+  if (parsedGroups.length === 0) return null;
+  const sameMeal = typeof record.same_meal === "boolean" ? record.same_meal : parsedGroups.length === 1;
+  if (sameMeal) {
+    const richest = [...parsedGroups].sort((a, b) => b.vision.items.length - a.vision.items.length)[0];
+    if (!richest) return null;
+    const items = parsedGroups.length === 1 ? richest.vision.items : dedupeVisionItems(parsedGroups.flatMap((group) => group.vision.items));
+    return {
+      sameMeal: true,
+      groups: [{ photoIndexes: indexRange(count), vision: { ...richest.vision, items } }],
+      unassigned: [],
+    };
+  }
+  const used = new Set<number>();
+  const groups: { photoIndexes: number[]; vision: MealVision }[] = [];
+  for (const group of parsedGroups) {
+    const indexes = group.photoIndexes.filter((index) => !used.has(index));
+    if (indexes.length === 0) continue;
+    for (const index of indexes) used.add(index);
+    groups.push({ photoIndexes: indexes, vision: group.vision });
+  }
+  if (groups.length === 0) return null;
+  return { sameMeal: false, groups, unassigned: indexRange(count).filter((index) => !used.has(index)) };
+}
+
+function dedupeVisionItems(items: readonly MealVisionItem[]): MealVisionItem[] {
+  const byName = new Map<string, MealVisionItem>();
+  for (const item of items) {
+    const key = item.name.trim().toLowerCase();
+    const existing = byName.get(key);
+    if (!existing || item.calories_kcal > existing.calories_kcal) byName.set(key, item);
+  }
+  return [...byName.values()];
+}
+
+function normalizeIndexes(value: unknown, imageCount: number): number[] {
+  if (!Array.isArray(value)) return [];
+  const indexes: number[] = [];
+  for (const entry of value) {
+    const index = typeof entry === "number" ? entry : typeof entry === "string" ? Number(entry) : Number.NaN;
+    if (!Number.isInteger(index) || index < 0 || index >= imageCount || indexes.includes(index)) continue;
+    indexes.push(index);
+  }
+  return indexes;
+}
+
+function indexRange(count: number): number[] {
+  return Array.from({ length: count }, (_, index) => index);
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
 export const PhotoStatusSchema = z.enum([
   "analyzed_meal",
   "analyzed_non_meal",
@@ -156,6 +244,25 @@ export const PhotoEstimateSchema = z.object({
 });
 export type PhotoEstimate = z.infer<typeof PhotoEstimateSchema>;
 
+export const AnalyzeGroupPhotoSchema = AnalyzePhotoMetadataSchema.extend({
+  /** `context` is a photo already logged on a meal, sent so the model can compare. `new` is the photo to log. */
+  role: z.enum(["new", "context"]).optional(),
+});
+export type AnalyzeGroupPhoto = z.infer<typeof AnalyzeGroupPhotoSchema>;
+
+export const AnalyzePhotoGroupSchema = z.object({
+  candidate_meal_id: z.string().min(8).max(80).nullable().optional(),
+  photos: z.array(AnalyzeGroupPhotoSchema).min(1).max(PHOTO_LIMITS.maxMealPhotos),
+});
+export type AnalyzePhotoGroup = z.infer<typeof AnalyzePhotoGroupSchema>;
+
+export const AnalyzePhotoGroupAssignmentSchema = z.object({
+  photo_indexes: z.array(z.number().int().nonnegative()),
+  meal_id: z.string().nullable(),
+  outcome: z.enum(["meal", "attached", "not_meal", "duplicate"]),
+});
+export type AnalyzePhotoGroupAssignment = z.infer<typeof AnalyzePhotoGroupAssignmentSchema>;
+
 export const AnalyzePhotoResponseSchema = z.object({
   outcome: z.enum(["meal", "not_meal", "duplicate"]),
   /** Model classification. A workout still uses outcome "not_meal" so older builds ignore it. */
@@ -165,6 +272,11 @@ export const AnalyzePhotoResponseSchema = z.object({
   meal: MealSchema.nullable(),
   /** The meal was saved but Google refused the album upload; the app should ask the person to reconnect. */
   google_reconnect_required: z.boolean().optional(),
+  /** Present when several photos were estimated together. Older builds ignore it. */
+  same_meal: z.boolean().optional(),
+  meals: z.array(MealSchema).optional(),
+  photos: z.array(PhotoReferenceSchema).optional(),
+  groups: z.array(AnalyzePhotoGroupAssignmentSchema).optional(),
 });
 export type AnalyzePhotoResponse = z.infer<typeof AnalyzePhotoResponseSchema>;
 

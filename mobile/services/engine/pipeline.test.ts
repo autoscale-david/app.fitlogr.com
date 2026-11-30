@@ -247,6 +247,109 @@ describe("photo pipeline", () => {
     expect(rows.get("shot")?.aiState).toBe("not_sent");
     expect(result.counts.meals).toBe(1);
   });
+
+  it("estimates photos inside one hour together and keeps a later photo separate", async () => {
+    const noon = Date.UTC(2026, 10, 26, 19);
+    const eye = { id: "eye", capturedAtMs: noon, screenshot: false };
+    const overhead = { id: "overhead", capturedAtMs: noon + 10 * 60 * 1000, screenshot: false };
+    const snack = { id: "snack", capturedAtMs: noon + 90 * 60 * 1000, screenshot: false };
+    const rows = new Map<string, PipelineRow>();
+    const clusters: string[][] = [];
+    const singles: string[] = [];
+    const result = await runPipeline({
+      ...base([snack, eye, overhead], rows),
+      analyze: async (item) => {
+        singles.push(item.id);
+        return { kind: "meal", name: item.id, kcal: 180, mealId: `m-${item.id}` };
+      },
+      analyzeCluster: async (items) => {
+        clusters.push(items.map((item) => item.photo.id));
+        return {
+          kind: "done",
+          outcomes: items.map((item) => ({
+            kind: "meal" as const,
+            name: "Izakaya dinner",
+            kcal: 900,
+            mealId: "meal-izakaya",
+            remotePhotoId: `p-${item.photo.id}`,
+          })),
+        };
+      },
+    });
+    expect(singles).toEqual(["snack"]);
+    expect(clusters).toEqual([["eye", "overhead"]]);
+    expect(result.counts.meals).toBe(2);
+    expect(rows.get("eye")?.mealId).toBe("meal-izakaya");
+    expect(rows.get("overhead")?.mealId).toBe("meal-izakaya");
+    expect(rows.get("eye")?.aiState).toBe("meal");
+    expect(rows.get("snack")?.mealId).toBe("m-snack");
+  });
+
+  it("chains photos that stay within an hour of the previous one and splits a longer gap", async () => {
+    const start = Date.UTC(2026, 10, 26, 12);
+    const chain = ["a", "b", "c"].map((id, index) => ({
+      id,
+      capturedAtMs: start + index * 50 * 60 * 1000,
+      screenshot: false,
+    }));
+    const split = [
+      { id: "early", capturedAtMs: start, screenshot: false },
+      { id: "middle", capturedAtMs: start + 59 * 60 * 1000, screenshot: false },
+      { id: "later", capturedAtMs: start + 130 * 60 * 1000, screenshot: false },
+    ];
+    const chained: string[][] = [];
+    await runPipeline({
+      ...base(chain, new Map()),
+      analyzeCluster: async (items) => {
+        chained.push(items.map((item) => item.photo.id));
+        return { kind: "done", outcomes: items.map(() => ({ kind: "meal" as const, name: "Dinner", kcal: 1, mealId: "one" })) };
+      },
+    });
+    expect(chained).toEqual([["a", "b", "c"]]);
+
+    const singles: string[] = [];
+    const clusters: string[][] = [];
+    await runPipeline({
+      ...base(split, new Map()),
+      analyze: async (item) => {
+        singles.push(item.id);
+        return { kind: "meal", name: item.id, kcal: 1, mealId: `m-${item.id}` };
+      },
+      analyzeCluster: async (items) => {
+        clusters.push(items.map((item) => item.photo.id));
+        return { kind: "done", outcomes: items.map(() => ({ kind: "meal" as const, name: "Dinner", kcal: 1, mealId: "pair" })) };
+      },
+    });
+    expect(singles).toEqual(["later"]);
+    expect(clusters).toEqual([["early", "middle"]]);
+  });
+
+  it("does not group photos across a local date boundary", async () => {
+    const late = Date.UTC(2026, 10, 27, 7, 20);
+    const early = Date.UTC(2026, 10, 27, 7, 50);
+    const clusters: string[][] = [];
+    const singles: string[] = [];
+    await runPipeline({
+      ...base(
+        [
+          { id: "before", capturedAtMs: late, screenshot: false },
+          { id: "after", capturedAtMs: early, screenshot: false },
+        ],
+        new Map(),
+      ),
+      toLocalDate: (ms) => (ms < Date.UTC(2026, 10, 27, 7, 30) ? "2026-11-26" : "2026-11-27"),
+      analyze: async (item) => {
+        singles.push(item.id);
+        return { kind: "meal", name: item.id, kcal: 1, mealId: `m-${item.id}` };
+      },
+      analyzeCluster: async (items) => {
+        clusters.push(items.map((item) => item.photo.id));
+        return { kind: "done", outcomes: [] };
+      },
+    });
+    expect(clusters).toEqual([]);
+    expect(singles).toEqual(["after", "before"]);
+  });
 });
 
 function donePhoto(row: PipelineRow): PipelinePhoto {

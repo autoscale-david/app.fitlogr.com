@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { errorText, isTransportFailure, multipartJpeg } from "./multipart";
+import { errorText, isTransportFailure, multipartJpeg, multipartJpegs } from "./multipart";
 
 describe("photo upload transport", () => {
   it("does not call a rejected file part an offline phone", () => {
@@ -18,5 +18,17 @@ describe("photo upload transport", () => {
     expect(text).toContain("filename=\"meal.jpg\"");
     expect(body.includes(0xff)).toBe(true);
     expect(body.includes(0xd8)).toBe(true);
+    expect(text).toContain('name="image"');
+  });
+
+  it("puts several jpegs in images parts and keeps the single image field for one photo", () => {
+    const first = new Uint8Array([0xff, 0xd8, 0x11, 0xd9]);
+    const second = new Uint8Array([0xff, 0xd8, 0x22, 0xd9]);
+    const grouped = multipartJpegs({ photos: [{ role: "new" }, { role: "context" }] }, [first, second]);
+    const text = new TextDecoder().decode(grouped.body);
+    expect(text.match(/name="images"/g)).toHaveLength(2);
+    expect(text).not.toContain('name="image"');
+    expect(grouped.body.includes(0x11)).toBe(true);
+    expect(grouped.body.includes(0x22)).toBe(true);
   });
 });
