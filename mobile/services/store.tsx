@@ -613,6 +613,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       deleteMeal: async (id, pendingCreate, photoId) => {
         if (!db) return;
         await removeMeal(db, id);
+        if (photoId) {
+          await db.runAsync(
+            `UPDATE local_media_assets SET scan_status = 'excluded', meal_id = NULL, updated_at = ?
+             WHERE remote_photo_id = ? OR meal_id = ?`,
+            new Date().toISOString(),
+            photoId,
+            id,
+          );
+        }
         if (mode === "account") {
           if (photoId) await queuePhotoExclude(db, photoId);
           else await queueMealDelete(db, id, pendingCreate);

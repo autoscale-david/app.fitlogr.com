@@ -8,6 +8,7 @@ import { MealPhoto } from "../../components/MealPhoto";
 import type { MealItemRecord, MealRecord } from "../../services/db";
 import { atLocalTime, formatHeading, localDateISO } from "../../services/dates";
 import { randomUuid } from "../../services/encoding";
+import { mealRemoveAction } from "../../services/mealActions";
 import { useStore } from "../../services/store";
 import { colors } from "../../theme";
 
@@ -126,22 +127,19 @@ export default function MealScreen() {
     }
   }
 
+  const removeAction = mealRemoveAction({ photoId });
+
   function remove() {
-    const excluding = Boolean(photoId);
-    Alert.alert(
-      excluding ? "Not a meal" : "Delete meal",
-      excluding ? "Exclude this photo so it is never imported again?" : "Remove this meal from the day?",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: excluding ? "Exclude" : "Delete",
-          style: "destructive",
-          onPress: () => {
-            void store.deleteMeal(mealId, pendingCreate, photoId).then(() => router.back());
-          },
+    Alert.alert(removeAction.confirmTitle, removeAction.confirmMessage, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: removeAction.confirmButtonLabel,
+        style: "destructive",
+        onPress: () => {
+          void store.deleteMeal(mealId, pendingCreate, photoId).then(() => router.back());
         },
-      ],
-    );
+      },
+    ]);
   }
 
   return (
@@ -211,8 +209,13 @@ export default function MealScreen() {
           {creating ? (
             !canSave && !saving ? <Text style={styles.hint}>Enter a name or calories to save.</Text> : null
           ) : (
-            <Pressable style={styles.delete} onPress={remove} accessibilityRole="button">
-              <Text style={styles.deleteText}>{photoId ? "Not a meal" : "Delete meal"}</Text>
+            <Pressable
+              style={styles.delete}
+              onPress={remove}
+              accessibilityRole="button"
+              accessibilityLabel={removeAction.buttonLabel}
+            >
+              <Text style={styles.deleteText}>{removeAction.buttonLabel}</Text>
             </Pressable>
           )}
         </>
