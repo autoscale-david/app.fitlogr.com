@@ -28,6 +28,7 @@ import { MacroBars } from "../../components/MacroBars";
 import { initials } from "../../components/settingsUi";
 import { WeekStrip } from "../../components/WeekStrip";
 import { addDays, formatHeading, localDateISO, startOfWeek } from "../../services/dates";
+import { firstQueryValue, selectedLogDate, shouldApplyFocusDate } from "../../services/lockScreenLink";
 import type { DayLog, WeekDayStatus } from "../../services/db";
 import { useStore } from "../../services/store";
 import { colors, LB_PER_KG } from "../../theme";
@@ -42,15 +43,20 @@ export default function LogScreen() {
   const insets = useSafeAreaInsets();
   const store = useStore();
   const today = localDateISO();
-  const params = useLocalSearchParams<{ date?: string }>();
+  const params = useLocalSearchParams<{ date?: string | string[]; lock?: string | string[] }>();
+  const dateParam = firstQueryValue(params.date);
+  const lockParam = firstQueryValue(params.lock);
+  const focusAtLock = useRef<string | null>(null);
   const [selected, setSelected] = useState(today);
   useEffect(() => {
-    const date = typeof params.date === "string" ? params.date : "";
-    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) setSelected(date);
-  }, [params.date]);
+    // Remember the focus date already on screen when a Lock Screen tap arrives.
+    // A focus date that changes afterwards still moves the log.
+    if (lockParam) focusAtLock.current = store.focusDate;
+    setSelected((current) => selectedLogDate(current, dateParam));
+  }, [dateParam, lockParam]);
   useEffect(() => {
-    if (store.focusDate && /^\d{4}-\d{2}-\d{2}$/.test(store.focusDate)) setSelected(store.focusDate);
-  }, [store.focusDate]);
+    if (shouldApplyFocusDate(lockParam, store.focusDate, focusAtLock.current)) setSelected(store.focusDate as string);
+  }, [store.focusDate, lockParam]);
   useEffect(() => {
     if (!store.ready) return;
     void store.readLocal("setup_done").then((done) => {

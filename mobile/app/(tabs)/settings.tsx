@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, Image, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { caloriePlanSummary } from "@fitlogr/shared";
@@ -7,6 +7,7 @@ import { formatSyncedAt, SessionExpiredBanner } from "../../components/AccountBa
 import { Segmented } from "../../components/planControls";
 import { initials, SummaryRow, ui } from "../../components/settingsUi";
 import { localDateISO } from "../../services/dates";
+import { describeLockScreenSummary, setLockScreenSummaryEnabled } from "../../services/lockScreenRuntime";
 import { AuthCancelled, useStore } from "../../services/store";
 import { useGoalsDraft } from "../../services/useGoalsDraft";
 import { colors } from "../../theme";
@@ -76,6 +77,7 @@ export default function SettingsScreen() {
       </View>
 
       <AlertToggles />
+      <LockScreenSummaryToggle />
 
       <View style={ui.card}>
         <Text style={ui.cardTitle}>Daily targets</Text>
@@ -89,6 +91,42 @@ export default function SettingsScreen() {
         <Text style={styles.copyright}>{`(C) ${new Date().getFullYear()} - ${APP_VERSION_LABEL}`}</Text>
       </View>
     </ScrollView>
+  );
+}
+
+function LockScreenSummaryToggle() {
+  const [enabled, setEnabled] = useState(false);
+  const [detail, setDetail] = useState("Shows today's calories on the Lock Screen.");
+  useEffect(() => {
+    let cancelled = false;
+    void describeLockScreenSummary().then((report) => {
+      if (cancelled) return;
+      setEnabled(report.enabled);
+      setDetail(report.message);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return (
+    <View style={ui.card}>
+      <View style={styles.lockRow}>
+        <Text style={ui.cardTitle}>Lock Screen Summary</Text>
+        <Switch
+          value={enabled}
+          onValueChange={(next) => {
+            setEnabled(next);
+            void setLockScreenSummaryEnabled(next).then((report) => {
+              setEnabled(report.enabled);
+              setDetail(report.message);
+            });
+          }}
+          trackColor={{ true: colors.green, false: "#3A3E44" }}
+          accessibilityLabel="Lock Screen Summary"
+        />
+      </View>
+      <Text style={ui.body}>{detail}</Text>
+    </View>
   );
 }
 
@@ -165,6 +203,7 @@ const styles = StyleSheet.create({
   unitsRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
   unitsSegment: { marginTop: 0, width: 190 },
   numberInput: { width: 76, textAlign: "right" },
+  lockRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   avatar: { width: 34, height: 34, borderRadius: 17, backgroundColor: "#C48B78", alignItems: "center", justifyContent: "center" },
   avatarText: { color: "#2B1710", fontWeight: "800", fontSize: 13 },
   footer: { alignItems: "center", marginTop: 20 },

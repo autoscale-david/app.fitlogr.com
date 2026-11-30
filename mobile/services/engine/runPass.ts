@@ -8,6 +8,7 @@ import { syncAccount } from "../sync";
 import { recordPass } from "./activity";
 import { registerBackgroundPass } from "./background";
 import { debugLog } from "./debugLog";
+import { syncLockScreenSummaryFromDatabase } from "../lockScreenRuntime";
 import { postAlerts } from "./notify";
 import { DEFAULT_HISTORY_DAYS, HISTORY_DAYS_KEY, runPhotoPipeline, type PhotoPassResult } from "./photoPass";
 import type { LoggedMeal, PipelineCounts } from "./pipeline";
@@ -107,7 +108,23 @@ function isLong(reason: PassReason): boolean {
   return reason === "foreground" || reason === "setup" || reason === "manual";
 }
 
+async function refreshLockScreen(): Promise<void> {
+  try {
+    await syncLockScreenSummaryFromDatabase();
+  } catch {
+    // The lock screen is optional. A failure here must not fail the pass.
+  }
+}
+
 async function execute(request: PassRequest & { budgetMs: number }): Promise<PassResult> {
+  try {
+    return await executePass(request);
+  } finally {
+    await refreshLockScreen();
+  }
+}
+
+async function executePass(request: PassRequest & { budgetMs: number }): Promise<PassResult> {
   const started = Date.now();
   const db = await openFitlogrDatabase();
   if ((await readMode(db)) !== "account") {

@@ -53,6 +53,8 @@ import { subscribeEngine, runPass } from "./engine/runPass";
 import { APPLE_PHOTOS_DISABLED_KEY, APPLE_PHOTOS_SYNCED_KEY, runPhotoPipeline } from "./engine/photoPass";
 import { readRuntimeDiagnostics } from "./diagnostics";
 import { queryReviewDays } from "./reviewData";
+import { msUntilNextLocalMidnight } from "./lockScreenSummary";
+import { syncLockScreenSummaryFromDatabase } from "./lockScreenRuntime";
 import { queueMeal, queueMealDelete, queuePhotoExclude, queueSettings, queueWeight, syncAccount } from "./sync";
 
 interface Account {
@@ -359,6 +361,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       subscription.remove();
     };
   }, [db]);
+
+  useEffect(() => {
+    if (!db || !goals) return;
+    void syncLockScreenSummaryFromDatabase();
+  }, [db, goals, refreshToken]);
+
+  useEffect(() => {
+    if (!db || !goals) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      timer = setTimeout(() => {
+        void syncLockScreenSummaryFromDatabase({ immediate: true });
+        schedule();
+      }, msUntilNextLocalMidnight());
+    };
+    schedule();
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
+  }, [db, goals]);
 
   const value = useMemo<Store>(
     () => ({

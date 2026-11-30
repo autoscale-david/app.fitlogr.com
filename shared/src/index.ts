@@ -1,4 +1,5 @@
 export * from "./caloriePlan";
+export * from "./lockScreenSummary";
 export * from "./reviewCharts";
 export {
   KCAL_PER_KG,

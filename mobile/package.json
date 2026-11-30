@@ -37,6 +37,7 @@
     "expo-task-manager": "~58.0.14",
     "expo-updates": "~58.0.22",
     "expo-web-browser": "~58.1.0",
+    "lock-screen-summary": "file:./modules/lock-screen-summary",
     "photo-classifier": "file:./modules/photo-classifier",
     "react": "19.3.0",
     "react-dom": "19.3.0",

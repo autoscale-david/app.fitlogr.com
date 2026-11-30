@@ -28,6 +28,8 @@ const config: ExpoConfig = {
       NSPhotoLibraryAddUsageDescription: "fitlogr does not add photos to your library.",
       NSHealthShareUsageDescription: HEALTH_SHARE,
       NSHealthUpdateUsageDescription: HEALTH_UPDATE,
+      NSSupportsLiveActivities: true,
+      NSSupportsLiveActivitiesFrequentUpdates: false,
     },
     entitlements: {
       "com.apple.developer.healthkit": true,
@@ -76,6 +78,7 @@ const config: ExpoConfig = {
         background: true,
       },
     ],
+    "lock-screen-summary",
     [
       "expo-splash-screen",
       {
@@ -100,6 +103,18 @@ const config: ExpoConfig = {
       process.env.EXPO_PUBLIC_API_BASE_URL ?? "https://fitlogr.com/api",
     eas: {
       projectId: EAS_PROJECT_ID,
+      build: {
+        experimental: {
+          ios: {
+            appExtensions: [
+              {
+                targetName: "LockScreenSummaryWidget",
+                bundleIdentifier: "com.fitlogr.app.LockScreenSummaryWidget",
+              },
+            ],
+          },
+        },
+      },
     },
   },
 };

@@ -1,0 +1,9 @@
+{
+  "name": "lock-screen-summary",
+  "version": "0.1.0",
+  "description": "Lock Screen Live Activity for today's calorie summary",
+  "main": "index.ts",
+  "peerDependencies": {
+    "expo": "*"
+  }
+}
