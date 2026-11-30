@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import Constants from "expo-constants";
 import { detectExpoGo, isExpoGo } from "./expoGo";
+import { formatLocalDateTime } from "./dates";
 import { summarizeHistoryWindow } from "./engine/auditQuery";
 
 const mobileRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -62,5 +63,16 @@ describe("summarizeHistoryWindow", () => {
     for (const call of calls) {
       expect(call.params).toEqual(["2026-09-01"]);
     }
+  });
+});
+
+describe("formatLocalDateTime", () => {
+  it("formats local timestamps as Month Day @ h:mmam/pm without raw ISO strings", () => {
+    const afternoon = new Date(2026, 10, 29, 16, 1, 0).toISOString();
+    expect(formatLocalDateTime(afternoon)).toBe("Nov 29 @ 4:01pm");
+    const midnight = new Date(2026, 0, 5, 0, 5, 0).toISOString();
+    expect(formatLocalDateTime(midnight)).toBe("Jan 5 @ 12:05am");
+    expect(formatLocalDateTime(null)).toBeNull();
+    expect(formatLocalDateTime("not-a-date")).toBeNull();
   });
 });

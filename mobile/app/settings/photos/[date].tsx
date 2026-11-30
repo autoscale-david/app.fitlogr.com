@@ -1,11 +1,13 @@
 import { useCallback, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { DetailScreen, ui } from "../../../components/settingsUi";
 import { dayHealth, listAuditEntries, type AuditEntry, type AuditFilter, type DayHealth } from "../../../services/engine/auditQuery";
+import { debugLog } from "../../../services/engine/debugLog";
+import { copyMealThumb } from "../../../services/engine/thumbs";
 import { openFitlogrDatabase } from "../../../services/db";
-import { localDateISO } from "../../../services/dates";
+import { formatLocalDateTime, localDateISO } from "../../../services/dates";
 import { prepareLibraryPhoto } from "../../../services/photos/library";
 import { importPreparedPhoto } from "../../../services/photos/upload";
 import { api } from "../../../services/api";
@@ -27,7 +29,8 @@ export default function PhotoDayScreen() {
   const [rows, setRows] = useState<AuditEntry[]>([]);
   const [health, setHealth] = useState<DayHealth | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
+  const [analyzingId, setAnalyzingId] = useState<string | null>(null);
+  const [rowNotes, setRowNotes] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     if (!date) return;
@@ -42,7 +45,95 @@ export default function PhotoDayScreen() {
     }, [load]),
   );
 
-  const open = rows.find((row) => row.id === selected) ?? null;
+  async function analyzeRow(row: AuditEntry) {
+    if (analyzingId) return;
+    setAnalyzingId(row.id);
+    setRowNotes((prev) => ({ ...prev, [row.id]: "Analyzing photo…" }));
+    try {
+      const db = await openFitlogrDatabase();
+      const prepared = await prepareLibraryPhoto(row.id);
+      const result = await importPreparedPhoto(db, prepared, {
+        capturedAt: row.capturedAt ?? new Date().toISOString(),
+        localDate: row.captureDate || localDateISO(),
+        source: "device_library",
+        assetId: row.id,
+        forceMeal: true,
+        onDeviceVerdict: row.verdict ?? undefined,
+        onDeviceLabels: row.labels,
+      });
+      const nowIso = new Date().toISOString();
+      const nextState =
+        result.kind === "meal"
+          ? "meal"
+          : result.classification === "workout"
+            ? "workout"
+            : result.kind === "not_meal"
+              ? "ignore"
+              : result.kind === "duplicate"
+                ? "duplicate"
+                : result.kind === "skipped"
+                  ? "excluded"
+                  : result.kind === "offline" || result.kind === "error"
+                    ? "error"
+                    : row.aiState;
+      const thumb = result.kind === "meal" && result.mealId ? await copyMealThumb(prepared.uri, result.mealId) : null;
+      await db.runAsync(
+        `UPDATE local_media_assets
+         SET scan_status = ?,
+             ai_classification = COALESCE(?, ai_classification),
+             ai_confidence = COALESCE(?, ai_confidence),
+             ai_estimate_json = COALESCE(?, ai_estimate_json),
+             ai_at = ?,
+             remote_photo_id = COALESCE(?, remote_photo_id),
+             meal_id = COALESCE(?, meal_id),
+             thumb_uri = COALESCE(?, thumb_uri),
+             last_error = ?,
+             updated_at = ?
+         WHERE local_asset_id = ?`,
+        nextState,
+        result.classification ?? null,
+        result.confidence ?? null,
+        result.estimate ? JSON.stringify(result.estimate) : null,
+        nowIso,
+        result.remotePhotoId ?? null,
+        result.mealId ?? null,
+        thumb,
+        result.kind === "error" || result.kind === "offline" ? result.message : null,
+        nowIso,
+        row.id,
+      );
+      await debugLog(db, {
+        area: "photo",
+        message: `Analyze Now finished for ${row.captureDate}: ${result.message}`,
+        detail: { assetId: row.id, kind: result.kind, mealId: result.mealId ?? null },
+      });
+      setRowNotes((prev) => ({ ...prev, [row.id]: result.message }));
+      await load();
+      if (result.kind === "meal") void store.sync(true, false);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not analyze this photo.";
+      setRowNotes((prev) => ({ ...prev, [row.id]: message }));
+    } finally {
+      setAnalyzingId(null);
+    }
+  }
+
+  async function markNotMeal(row: AuditEntry) {
+    try {
+      if (row.remotePhotoId) await api.send("POST", `/photos/${row.remotePhotoId}/exclude`, { reason: "not_meal" });
+      if (row.mealId) await store.deleteMeal(row.mealId, false, row.remotePhotoId);
+      const db = await openFitlogrDatabase();
+      await db.runAsync(
+        `UPDATE local_media_assets SET scan_status = 'excluded', updated_at = ? WHERE local_asset_id = ?`,
+        new Date().toISOString(),
+        row.id,
+      );
+      setSelected(null);
+      await load();
+    } catch (error) {
+      setRowNotes((prev) => ({ ...prev, [row.id]: error instanceof Error ? error.message : "Could not update photo." }));
+    }
+  }
 
   return (
     <DetailScreen title={date || "Daily log"}>
@@ -55,80 +146,74 @@ export default function PhotoDayScreen() {
           </Pressable>
         ))}
       </View>
-      {rows.map((row) => (
-        <Pressable key={row.id} style={styles.line} onPress={() => setSelected(row.id)}>
-          <PhotoThumb row={row} />
-          <View style={{ flex: 1 }}>
-            <Text style={ui.cardTitle}>{clock(row.capturedAt)}</Text>
-            <Text style={ui.body}>
-              {row.verdict ?? "unchecked"}
-              {row.labels[0] ? ` · ${row.labels[0].id} ${Math.round(row.labels[0].confidence * 100)}%` : ""}
-            </Text>
-            <Text style={ui.meta}>
-              {aiLine(row)}
-              {row.estimate?.kcal !== undefined ? ` · ${Math.round(row.estimate.kcal)} kcal` : ""}
-              {(row.classification === "meal" || row.aiState === "meal") && !row.mealId ? " · not on the log" : ""}
-            </Text>
-          </View>
-        </Pressable>
-      ))}
-      {open ? (
-        <View style={ui.card}>
-          <PhotoThumb row={open} large />
-          <Text style={ui.body}>{open.labels.map((label) => `${label.id} ${Math.round(label.confidence * 100)}%`).join(" · ") || "No labels"}</Text>
-          {open.estimate?.reason ? <Text style={ui.body}>{open.estimate.reason}</Text> : null}
-          {open.estimate?.items?.length ? (
-            <Text style={ui.meta}>{open.estimate.items.map((item) => `${item.name} ${Math.round(item.kcal)}`).join(" · ")}</Text>
-          ) : null}
-          <Text style={ui.meta}>
-            Classified {open.classifiedAt ?? "—"} · analysed {open.aiAt ?? "—"}
-          </Text>
-          {open.error ? <Text style={ui.error}>{open.error}</Text> : null}
-          <Pressable
-            style={ui.secondary}
-            onPress={() => {
-              void (async () => {
-                const db = await openFitlogrDatabase();
-                const prepared = await prepareLibraryPhoto(open.id);
-                const result = await importPreparedPhoto(db, prepared, {
-                  capturedAt: open.capturedAt ?? new Date().toISOString(),
-                  localDate: open.captureDate || localDateISO(),
-                  source: "device_library",
-                  assetId: open.id,
-                  forceMeal: true,
-                  onDeviceVerdict: open.verdict ?? undefined,
-                  onDeviceLabels: open.labels,
-                });
-                setNote(result.message);
-                await load();
-              })();
-            }}
-          >
-            <Text style={ui.secondaryText}>Analyse anyway</Text>
-          </Pressable>
-          <Pressable
-            style={ui.secondary}
-            onPress={() => {
-              void (async () => {
-                if (open.remotePhotoId) await api.send("POST", `/photos/${open.remotePhotoId}/exclude`, { reason: "not_meal" });
-                if (open.mealId) await store.deleteMeal(open.mealId, false, open.remotePhotoId);
-                const db = await openFitlogrDatabase();
-                await db.runAsync(`UPDATE local_media_assets SET scan_status = 'excluded', updated_at = ? WHERE local_asset_id = ?`, new Date().toISOString(), open.id);
-                setSelected(null);
-                await load();
-              })();
-            }}
-          >
-            <Text style={ui.secondaryText}>Not a meal</Text>
-          </Pressable>
-          {open.mealId ? (
-            <Pressable style={ui.secondary} onPress={() => router.push({ pathname: "/meal/[id]", params: { id: open.mealId! } })}>
-              <Text style={ui.secondaryText}>Open meal</Text>
+      {rows.length === 0 ? <Text style={ui.body}>No photos for this filter.</Text> : null}
+      {rows.map((row) => {
+        const expanded = selected === row.id;
+        const busy = analyzingId === row.id;
+        const rowNote = rowNotes[row.id];
+        return (
+          <View key={row.id}>
+            <Pressable
+              style={styles.line}
+              onPress={() => setSelected((current) => (current === row.id ? null : row.id))}
+              accessibilityRole="button"
+              accessibilityState={{ expanded }}
+            >
+              <PhotoThumb row={row} />
+              <View style={{ flex: 1 }}>
+                <Text style={ui.cardTitle}>{clock(row.capturedAt)}</Text>
+                <Text style={ui.body}>
+                  {row.verdict ?? "unchecked"}
+                  {row.labels[0] ? ` · ${row.labels[0].id} ${Math.round(row.labels[0].confidence * 100)}%` : ""}
+                </Text>
+                <Text style={ui.meta}>
+                  {aiLine(row)}
+                  {row.estimate?.kcal !== undefined ? ` · ${Math.round(row.estimate.kcal)} kcal` : ""}
+                  {(row.classification === "meal" || row.aiState === "meal") && !row.mealId ? " · not on the log" : ""}
+                </Text>
+              </View>
+              <Text style={ui.meta}>{expanded ? "▲" : "▼"}</Text>
             </Pressable>
-          ) : null}
-        </View>
-      ) : null}
-      {note ? <Text style={ui.body}>{note}</Text> : null}
+            {expanded ? (
+              <View style={[ui.card, styles.inlineDetail]}>
+                <PhotoThumb row={row} large />
+                <Text style={ui.body}>
+                  {row.labels.map((label) => `${label.id} ${Math.round(label.confidence * 100)}%`).join(" · ") || "No labels"}
+                </Text>
+                {row.estimate?.reason ? <Text style={ui.body}>{row.estimate.reason}</Text> : null}
+                {row.estimate?.items?.length ? (
+                  <Text style={ui.meta}>{row.estimate.items.map((item) => `${item.name} ${Math.round(item.kcal)}`).join(" · ")}</Text>
+                ) : null}
+                <Text style={ui.meta}>
+                  Classified {formatLocalDateTime(row.classifiedAt) ?? "—"} · Analyzed {formatLocalDateTime(row.aiAt) ?? "—"}
+                </Text>
+                {row.error ? <Text style={ui.error}>{row.error}</Text> : null}
+                {rowNote ? <Text style={ui.body}>{rowNote}</Text> : null}
+                <Pressable
+                  style={ui.primary}
+                  disabled={analyzingId !== null}
+                  onPress={() => void analyzeRow(row)}
+                  accessibilityRole="button"
+                >
+                  {busy ? (
+                    <ActivityIndicator color="#062214" />
+                  ) : (
+                    <Text style={ui.primaryText}>Analyze Now</Text>
+                  )}
+                </Pressable>
+                <Pressable style={ui.secondary} disabled={analyzingId !== null} onPress={() => void markNotMeal(row)} accessibilityRole="button">
+                  <Text style={ui.secondaryText}>Not a meal</Text>
+                </Pressable>
+                {row.mealId ? (
+                  <Pressable style={ui.secondary} onPress={() => router.push({ pathname: "/meal/[id]", params: { id: row.mealId! } })} accessibilityRole="button">
+                    <Text style={ui.secondaryText}>Open meal</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+        );
+      })}
     </DetailScreen>
   );
 }
@@ -205,6 +290,7 @@ const styles = StyleSheet.create({
   chipOn: { backgroundColor: "#163524" },
   chipText: { color: colors.text, fontWeight: "700", fontSize: 13 },
   line: { flexDirection: "row", gap: 10, alignItems: "center", marginTop: 10 },
+  inlineDetail: { marginTop: 6, marginBottom: 4 },
   thumb: { backgroundColor: "#222428", borderRadius: 10, alignItems: "center", justifyContent: "center" },
   placeholder: { color: colors.faint, fontSize: 11 },
 });

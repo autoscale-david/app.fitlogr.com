@@ -69,6 +69,21 @@ export function formatCompactTime(iso: string): string {
   return `${hour}:${minutes}${suffix}`;
 }
 
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Local calendar date + 12-hour local clock, e.g. `Nov 29 @ 4:01pm`. Returns null for missing/invalid timestamps. */
+export function formatLocalDateTime(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const month = SHORT_MONTHS[date.getMonth()];
+  const day = date.getDate();
+  const hour = date.getHours() % 12 || 12;
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  const suffix = date.getHours() >= 12 ? "pm" : "am";
+  return `${month} ${day} @ ${hour}:${minutes}${suffix}`;
+}
+
 const WEEKDAYS = ["S", "M", "T", "W", "T", "F", "S"];
 
 export function weekdayLetter(dateISO: string): string {

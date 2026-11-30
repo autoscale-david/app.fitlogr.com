@@ -4,6 +4,7 @@ import type { SQLiteDatabase } from "expo-sqlite";
 import { AI_PHOTO_CONSENT_VERSION, type DailyInsight, type TrendsResponse } from "@fitlogr/shared";
 import { api, SessionExpired } from "./api";
 import { getHealthProvider, readHealthConnection, syncAppleHealth, syncHealthHistory, type HealthConnection } from "./health";
+import { APPLE_HEALTH_DISABLED_KEY } from "./health/sync";
 import { AuthCancelled, signInWithGoogle } from "./auth";
 import {
   enterAccountMode,
@@ -49,7 +50,7 @@ import { decideLabels, getClassifier } from "./engine/classifier";
 import { recordPass } from "./engine/activity";
 import { debugLog } from "./engine/debugLog";
 import { subscribeEngine, runPass } from "./engine/runPass";
-import { runPhotoPipeline } from "./engine/photoPass";
+import { APPLE_PHOTOS_DISABLED_KEY, APPLE_PHOTOS_SYNCED_KEY, runPhotoPipeline } from "./engine/photoPass";
 import { readRuntimeDiagnostics } from "./diagnostics";
 import { queueMeal, queueMealDelete, queuePhotoExclude, queueSettings, queueWeight, syncAccount } from "./sync";
 
@@ -104,6 +105,9 @@ interface Store {
   signOut: () => Promise<void>;
   sync: (force?: boolean, recentPhotos?: boolean) => Promise<void>;
   syncHealth: () => Promise<HealthConnection | null>;
+  disconnectHealth: () => Promise<void>;
+  syncApplePhotosNow: () => Promise<string>;
+  disconnectApplePhotos: () => Promise<void>;
   readMeal: (id: string) => Promise<(MealRecord & { pendingCreate: boolean }) | null>;
   saveMeal: (meal: MealRecord, pendingCreate: boolean) => Promise<void>;
   deleteMeal: (id: string, pendingCreate: boolean, photoId?: string | null) => Promise<void>;
@@ -255,6 +259,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const stamp = new Date().toISOString();
       await writeSetting(database, "last_synced_at", stamp);
       setLastSyncedAt(stamp);
+      await debugLog(database, {
+        area: "sync",
+        message: `Account sync finished${healthError ? ` (note: ${healthError})` : ""}.`,
+        detail: { force, recentPhotos, rejected, error: healthError },
+      });
       setRefreshToken((token) => token + 1);
     } catch (error) {
       if (error instanceof SessionExpired) {
@@ -487,12 +496,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
       syncHealth: async () => {
         if (!db) return null;
+        await writeSetting(db, APPLE_HEALTH_DISABLED_KEY, "0");
         try {
           const provider = getHealthProvider();
           const before = await provider.getPermissionState();
           await debugLog(db, {
             area: "health",
-            message: `Apple Health connect tapped (provider=${provider.id}, permission=${before}).`,
+            message: `Apple Health sync tapped (provider=${provider.id}, permission=${before}).`,
             detail: { providerId: provider.id, permissionBefore: before, diagnostics: readRuntimeDiagnostics() },
           });
           let after = before;
@@ -504,11 +514,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               detail: { permissionBefore: before, permissionAfter: after },
             });
           }
+          if (mode !== "account") {
+            const connection = await syncAppleHealth(db, { force: true, upload: false });
+            setHealth(connection);
+            setRefreshToken((token) => token + 1);
+            return connection;
+          }
+          await sync(db, true);
+          const connection = await readHealthConnection(db);
+          setHealth(connection);
+          return connection;
         } catch (error) {
           const message = error instanceof Error ? error.message : "Apple Health sync failed";
           await debugLog(db, {
             area: "health",
-            message: `Apple Health connect failed: ${message}`,
+            message: `Apple Health connect/sync failed: ${message}`,
             detail: { error: message },
           });
           setSyncError(message);
@@ -516,13 +536,63 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           setHealth(connection);
           return connection;
         }
+      },
+      disconnectHealth: async () => {
+        if (!db) return;
+        await writeSetting(db, APPLE_HEALTH_DISABLED_KEY, "1");
+        await debugLog(db, {
+          area: "health",
+          message: "Apple Health disconnected in app settings.",
+        });
+        setHealth(await readHealthConnection(db));
+        setRefreshToken((token) => token + 1);
+      },
+      syncApplePhotosNow: async () => {
+        if (!db) return "";
+        await writeSetting(db, APPLE_PHOTOS_DISABLED_KEY, "0");
         if (mode !== "account") {
-          const connection = await readHealthConnection(db);
-          setHealth(connection);
-          return connection;
+          await debugLog(db, { area: "scan", message: "Apple Photos sync skipped: not signed in." });
+          return "Sign in with Google to sync meal photos.";
         }
-        await sync(db, true);
-        return readHealthConnection(db);
+        if (sessionExpired) {
+          await debugLog(db, { area: "scan", message: "Apple Photos sync skipped: session expired." });
+          return "Sign in again to keep syncing meal photos.";
+        }
+        const started = Date.now();
+        setPhotoScan({ active: true, message: "Checking the last 7 days, newest first…", access: null });
+        try {
+          const result = await runPhotoPipeline(db, {
+            calendarDays: 7,
+            budgetMs: Number.POSITIVE_INFINITY,
+            ask: true,
+            trigger: "integration-sync",
+            onProgress: (counts) =>
+              setPhotoScan({
+                active: true,
+                message: `${counts.checked} photos checked · ${counts.meals} meals · ${counts.waiting} still waiting`,
+                access: null,
+              }),
+          });
+          setPhotoScan({ active: false, message: result.message || "Last 7 days checked.", access: result.access });
+          await recordPass(db, { reason: "photos-sync", durationMs: Date.now() - started, counts: result.counts, error: null });
+          setRefreshToken((token) => token + 1);
+          return result.message || "Last 7 days checked.";
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Apple Photos sync failed.";
+          await debugLog(db, { area: "scan", message: `Apple Photos sync failed: ${message}`, detail: { error: message } });
+          await recordPass(db, { reason: "photos-sync", durationMs: Date.now() - started, counts: null, error: message });
+          setPhotoScan({ active: false, message, access: null });
+          return message;
+        }
+      },
+      disconnectApplePhotos: async () => {
+        if (!db) return;
+        await writeSetting(db, APPLE_PHOTOS_DISABLED_KEY, "1");
+        await debugLog(db, {
+          area: "scan",
+          message: "Apple Photos disconnected in app settings.",
+        });
+        setRefreshToken((token) => token + 1);
       },
       readMeal: (id) => {
         if (!db) throw new Error("Database is not open");

@@ -12,22 +12,44 @@ import type { HealthConnection } from "./types";
 
 const FOREGROUND_GAP_MS = 5 * 60 * 1000;
 const BATCH_LIMIT = 200;
+export const APPLE_HEALTH_DISABLED_KEY = "apple_health_disabled";
+export const HEALTH_SYNCED_AT_KEY = "health_synced_at";
 
 export async function readHealthConnection(db: SQLiteDatabase): Promise<HealthConnection> {
   const provider = getHealthProvider();
   const available = await provider.isAvailable();
   const permission = await provider.getPermissionState();
+  const disabled = (await readSetting(db, APPLE_HEALTH_DISABLED_KEY)) === "1";
+  const lastSyncedAt = await readSetting(db, HEALTH_SYNCED_AT_KEY);
+  if (disabled) {
+    return {
+      providerId: provider.id,
+      available,
+      permission,
+      connected: false,
+      message: "Apple Health is disconnected.",
+      lastSyncedAt,
+    };
+  }
   return {
     providerId: provider.id,
     available,
     permission,
     connected: provider.id === "healthkit" && available && permission === "authorized",
     message: provider.statusMessage(permission, available),
-    lastSyncedAt: await readSetting(db, "health_synced_at"),
+    lastSyncedAt,
   };
 }
 
 export async function syncAppleHealth(db: SQLiteDatabase, options: { force: boolean; upload: boolean }): Promise<HealthConnection> {
+  if ((await readSetting(db, APPLE_HEALTH_DISABLED_KEY)) === "1") {
+    await debugLog(db, {
+      area: "health",
+      message: "Apple Health sync skipped: disconnected in app settings.",
+      detail: { force: options.force, upload: options.upload },
+    });
+    return readHealthConnection(db);
+  }
   const provider = getHealthProvider();
   if (provider.id !== "healthkit") {
     await debugLog(db, {
@@ -37,7 +59,7 @@ export async function syncAppleHealth(db: SQLiteDatabase, options: { force: bool
     });
     return readHealthConnection(db);
   }
-  const last = await readSetting(db, "health_synced_at");
+  const last = await readSetting(db, HEALTH_SYNCED_AT_KEY);
   if (!options.force && last && Date.now() - Date.parse(last) < FOREGROUND_GAP_MS) {
     await debugLog(db, {
       area: "health",
@@ -65,7 +87,7 @@ export async function syncAppleHealth(db: SQLiteDatabase, options: { force: bool
     if (options.upload && batch.records.length > 0) await enqueueHealthSync(db, await deviceId(), batch.records, batch.nextCheckpoints);
     else if (options.upload) await enqueueCheckpoints(db, await deviceId(), batch.nextCheckpoints);
     await saveCheckpoints(db, batch.nextCheckpoints);
-    await writeSetting(db, "health_synced_at", new Date().toISOString());
+    await writeSetting(db, HEALTH_SYNCED_AT_KEY, new Date().toISOString());
     const workouts = batch.records.filter((record) => record.record_type === "workout").length;
     await debugLog(db, {
       area: "health",

@@ -11,10 +11,15 @@ export interface PhotoTriagePolicy {
   workoutLabels: readonly string[];
   foodKeywords: readonly string[];
   workoutKeywords: readonly string[];
+  /** Takeout / container labels that warrant analysis when paired with a dining/table cue. */
+  containerLabels: readonly string[];
+  diningContextLabels: readonly string[];
   /** A food label at or above this is food. */
   foodThreshold: number;
   /** A workout label at or above this is a workout. */
   workoutThreshold: number;
+  /** Threshold for paired container + dining context cues. */
+  containerPairThreshold: number;
   /** A weaker food or workout label is uncertain rather than discarded. */
   uncertainThreshold: number;
   /** If the strongest label is below this, the photo is uncertain. */
@@ -24,13 +29,112 @@ export interface PhotoTriagePolicy {
 }
 
 export const PHOTO_TRIAGE_POLICY: PhotoTriagePolicy = {
-  version: "2026-11-26",
-  foodLabels: ["food", "meal", "dish", "fruit", "vegetable", "dessert", "beverage"],
+  version: "2026-11-29",
+  foodLabels: [
+    "food",
+    "meal",
+    "dish",
+    "fruit",
+    "vegetable",
+    "dessert",
+    "beverage",
+    "drink",
+    "tableware",
+    "utensil",
+    "cup",
+    "mug",
+    "bowl",
+    "plate",
+    "platter",
+    "glass",
+    "bottle",
+    "cutlery",
+    "fork",
+    "spoon",
+    "chopsticks",
+    "saucer",
+    "drinkware",
+    "glassware",
+    "kitchenware",
+    "tea",
+    "coffee",
+    "milk",
+    "juice",
+    "soup",
+    "salad",
+    "sandwich",
+    "burger",
+    "pizza",
+    "pasta",
+    "rice",
+    "noodle",
+    "chicken",
+    "meat",
+    "seafood",
+    "sushi",
+    "pastry",
+    "bread",
+    "snack",
+    "breakfast",
+    "lunch",
+    "dinner",
+  ],
   workoutLabels: ["exercise_machine", "treadmill", "dumbbell", "barbell", "gym", "stationary_bike", "elliptical"],
-  foodKeywords: ["food", "meal", "dish", "fruit", "vegetable", "drink", "beverage", "dessert", "cuisine", "snack", "bread", "pizza", "salad", "pasta", "coffee"],
+  foodKeywords: [
+    "food",
+    "meal",
+    "dish",
+    "fruit",
+    "vegetable",
+    "drink",
+    "beverage",
+    "dessert",
+    "cuisine",
+    "snack",
+    "bread",
+    "pizza",
+    "salad",
+    "pasta",
+    "coffee",
+    "tableware",
+    "utensil",
+    "cutlery",
+    "chopstick",
+    "teacup",
+    "coffee_cup",
+    "paper_cup",
+    "cupcake",
+    "mug",
+    "bowl",
+    "plate",
+    "platter",
+    "takeout",
+    "lunchbox",
+    "bento",
+    "soup",
+    "noodle",
+    "sushi",
+    "burger",
+    "sandwich",
+    "taco",
+    "pastry",
+    "chicken",
+    "seafood",
+    "dining",
+    "wine_glass",
+    "drinking_glass",
+    "beer_glass",
+    "cocktail",
+    "smoothie",
+    "milkshake",
+    "boba",
+  ],
   workoutKeywords: ["gym", "exercise", "treadmill", "dumbbell", "barbell", "workout", "elliptical", "stationary_bike", "display", "screen"],
+  containerLabels: ["container", "carton", "box", "packaging", "tray", "wrapper"],
+  diningContextLabels: ["table", "counter", "countertop", "dining", "restaurant", "cafe", "kitchen", "napkin", "tray"],
   foodThreshold: 0.2,
   workoutThreshold: 0.3,
+  containerPairThreshold: 0.25,
   uncertainThreshold: 0.05,
   lowConfidence: 0.3,
   sendUncertain: true,
@@ -43,6 +147,11 @@ export function triage(labels: readonly TriageLabel[], policy: PhotoTriagePolicy
   if (foodHit) return { verdict: "food", matched: [foodHit.id] };
   const workoutHit = workout.find((label) => label.confidence >= policy.workoutThreshold);
   if (workoutHit) return { verdict: "workout", matched: [workoutHit.id] };
+  const containerHit = matching(labels, policy.containerLabels, []).find((label) => label.confidence >= policy.containerPairThreshold);
+  const diningHit = matching(labels, policy.diningContextLabels, []).find((label) => label.confidence >= policy.containerPairThreshold);
+  if (containerHit && diningHit) {
+    return { verdict: "uncertain", matched: [containerHit.id, diningHit.id] };
+  }
   const weak = [...food, ...workout].find((label) => label.confidence >= policy.uncertainThreshold);
   const best = labels.reduce((max, label) => Math.max(max, label.confidence), 0);
   if (weak || labels.length === 0 || best < policy.lowConfidence) {

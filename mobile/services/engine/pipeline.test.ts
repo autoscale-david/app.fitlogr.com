@@ -182,6 +182,71 @@ describe("photo pipeline", () => {
     expect(analysed.length).toBeLessThan(3);
     expect(result.counts.waiting).toBeGreaterThan(0);
   });
+
+  it("re-evaluates previously not_relevant photos when policyVersion changes without re-classifying", async () => {
+    const takeout = photo("takeout", 0);
+    const screenshot = photo("shot", 1, true);
+    const oldTakeoutRow: PipelineRow = {
+      id: takeout.id,
+      capturedAtMs: takeout.capturedAtMs,
+      captureDate: "2026-11-29",
+      source: "library",
+      verdict: "not_relevant",
+      labels: [
+        { id: "container", confidence: 0.77 },
+        { id: "carton", confidence: 0.77 },
+        { id: "tableware", confidence: 0.75 },
+        { id: "utensil", confidence: 0.75 },
+        { id: "cup", confidence: 0.75 },
+        { id: "table", confidence: 0.55 },
+      ],
+      classifierId: "apple-vision",
+      policyVersion: "2026-11-26",
+      classifiedAt: "2026-11-29T23:53:24.620Z",
+      aiState: "not_sent",
+      classification: null,
+      confidence: null,
+      estimate: null,
+      remotePhotoId: null,
+      mealId: null,
+      error: null,
+    };
+    const oldShotRow: PipelineRow = {
+      ...oldTakeoutRow,
+      id: screenshot.id,
+      capturedAtMs: screenshot.capturedAtMs,
+      verdict: "screenshot",
+      labels: [],
+    };
+    const rows = new Map<string, PipelineRow>([
+      [takeout.id, oldTakeoutRow],
+      [screenshot.id, oldShotRow],
+    ]);
+    const classified: string[] = [];
+    const analysed: string[] = [];
+    const result = await runPipeline({
+      ...base([takeout, screenshot], rows),
+      policyVersion: "2026-11-29",
+      classify: async (item) => {
+        classified.push(item.id);
+        return { labels: [] };
+      },
+      decide: (labels) => ({
+        verdict: labels.some((l) => l.id === "tableware") ? "food" : "not_relevant",
+        send: labels.some((l) => l.id === "tableware"),
+      }),
+      analyze: async (item) => {
+        analysed.push(item.id);
+        return { kind: "meal", name: "Fried Chicken & Boba", kcal: 780, mealId: "m-takeout" };
+      },
+    });
+    expect(classified).toEqual([]);
+    expect(analysed).toEqual(["takeout"]);
+    expect(rows.get("takeout")?.aiState).toBe("meal");
+    expect(rows.get("takeout")?.policyVersion).toBe("2026-11-29");
+    expect(rows.get("shot")?.aiState).toBe("not_sent");
+    expect(result.counts.meals).toBe(1);
+  });
 });
 
 function donePhoto(row: PipelineRow): PipelinePhoto {

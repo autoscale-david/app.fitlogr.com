@@ -3,6 +3,7 @@ import { ActivityIndicator, Alert, Modal, Pressable, StyleSheet, Text, View } fr
 import { router } from "expo-router";
 import { SyncStatusBanner } from "../../components/AccountBanners";
 import { ImportHistoryCard } from "../../components/ImportHistoryCard";
+import { IntegrationsCard } from "../../components/IntegrationsCard";
 import { DetailScreen, ui } from "../../components/settingsUi";
 import { useStore } from "../../services/store";
 import { colors } from "../../theme";
@@ -33,10 +34,7 @@ export default function MyDataScreen() {
         <Text style={ui.cardTitle}>Debug log</Text>
         <Text style={ui.body}>Why a photo was sent, kept, or called offline.</Text>
       </Pressable>
-      <Pressable style={ui.card} onPress={() => router.push("/setup")}>
-        <Text style={ui.cardTitle}>Finish setup</Text>
-        <Text style={ui.body}>Photos, Apple Health, alerts, and how far back to look.</Text>
-      </Pressable>
+      <IntegrationsCard />
       <ImportHistoryCard signedIn={signedIn} />
 
       <View style={ui.card}>

@@ -73,9 +73,25 @@ export interface PipelineResult {
 
 const OPEN: ReadonlySet<AiState> = new Set(["queued", "error"]);
 
-/** A row the pipeline must not classify or send again. */
-export function isFinalAudit(row: Pick<PipelineRow, "aiState">): boolean {
-  return !OPEN.has(row.aiState);
+/**
+ * A row the pipeline must not classify or send again.
+ * A photo previously dropped as `not_relevant` under an older policy version is reopened
+ * so policy improvements can pick it up without manual intervention.
+ */
+export function isFinalAudit(
+  row: Pick<PipelineRow, "aiState"> & Partial<Pick<PipelineRow, "verdict" | "policyVersion">>,
+  policyVersion?: string,
+): boolean {
+  if (OPEN.has(row.aiState)) return false;
+  if (
+    policyVersion &&
+    row.aiState === "not_sent" &&
+    row.verdict === "not_relevant" &&
+    row.policyVersion !== policyVersion
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export interface PipelineInput {
@@ -120,7 +136,24 @@ export async function runPipeline(input: PipelineInput): Promise<PipelineResult>
     }
     checked += 1;
     const existing = input.rows.get(photo.id);
-    if (existing && isFinalAudit(existing)) continue;
+    if (existing && isFinalAudit(existing, input.policyVersion)) continue;
+
+    if (
+      existing &&
+      existing.aiState === "not_sent" &&
+      existing.verdict === "not_relevant" &&
+      existing.policyVersion !== input.policyVersion &&
+      existing.labels.length > 0
+    ) {
+      const decision = input.decide(existing.labels);
+      input.rows.set(photo.id, {
+        ...existing,
+        policyVersion: input.policyVersion,
+        verdict: decision.verdict,
+        aiState: decision.send ? "queued" : "not_sent",
+      });
+      continue;
+    }
 
     if (photo.screenshot) {
       input.rows.set(photo.id, baseRow(photo, input, toLocalDate, {

@@ -1,10 +1,12 @@
 import { chunkByLocalDate, type HealthSyncRequest } from "@fitlogr/shared";
 import { api } from "../api";
+import { readSetting, writeSetting } from "../db";
 import { readRuntimeDiagnostics } from "../diagnostics";
 import { debugLog } from "../engine/debugLog";
 import { deviceId } from "../session";
 import { applyHealthRecords } from "./local";
 import { getHealthProvider } from "./runtime";
+import { APPLE_HEALTH_DISABLED_KEY, HEALTH_SYNCED_AT_KEY } from "./sync";
 import type { SQLiteDatabase } from "expo-sqlite";
 
 export interface HealthBackfillResult {
@@ -18,6 +20,14 @@ export interface HealthBackfillResult {
 export async function syncHealthHistory(db: SQLiteDatabase, days: number, options?: { ask?: boolean }): Promise<HealthBackfillResult> {
   const provider = getHealthProvider();
   const window = Math.min(365, Math.max(1, Math.round(days)));
+  if ((await readSetting(db, APPLE_HEALTH_DISABLED_KEY)) === "1") {
+    await debugLog(db, {
+      area: "health",
+      message: `Apple Health history import skipped (${window} days): disconnected in app settings.`,
+      detail: { days: window },
+    });
+    return { status: "unavailable", days: window, records: 0, workouts: 0, message: "Apple Health is disconnected." };
+  }
   await debugLog(db, {
     area: "health",
     message: `Apple Health history import started (${window} days).`,
@@ -64,6 +74,7 @@ export async function syncHealthHistory(db: SQLiteDatabase, days: number, option
       await api.send("POST", "/health/sync", body);
       await applyHealthRecords(db, records);
     }
+    await writeSetting(db, HEALTH_SYNCED_AT_KEY, new Date().toISOString());
     await debugLog(db, {
       area: "health",
       message: `Apple Health history imported ${batch.records.length} records (${workouts} workouts) over ${window} days.`,

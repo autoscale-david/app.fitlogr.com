@@ -13,6 +13,8 @@ import { copyMealThumb } from "./thumbs";
 
 export const HISTORY_DAYS_KEY = "photo_history_days";
 export const RESUME_AT_KEY = "photo_resume_at";
+export const APPLE_PHOTOS_DISABLED_KEY = "apple_photos_disabled";
+export const APPLE_PHOTOS_SYNCED_KEY = "apple_photos_synced_at";
 export const DEFAULT_HISTORY_DAYS = 90;
 
 export interface PhotoPassResult extends PipelineResult {
@@ -40,6 +42,15 @@ export async function runPhotoPipeline(
   const expoGo = isExpoGo();
   const empty: PipelineCounts = { checked: 0, lookLikeFood: 0, analysed: 0, waiting: 0, errors: 0, meals: 0 };
   const requestedDays = options.calendarDays ?? options.days ?? null;
+
+  if ((await readSetting(db, APPLE_PHOTOS_DISABLED_KEY)) === "1") {
+    await debugLog(db, {
+      area: "scan",
+      message: `Photo scan skipped (${trigger}): Apple Photos is disconnected in app settings.`,
+      detail: { trigger, requestedDays },
+    });
+    return { counts: empty, resumeAtMs: null, logged: [], stoppedForBudget: false, access: null, message: "Apple Photos is disconnected." };
+  }
 
   await debugLog(db, {
     area: "scan",
@@ -165,6 +176,7 @@ export async function runPhotoPipeline(
   }
   if (result.resumeAtMs) await writeSetting(db, RESUME_AT_KEY, String(result.resumeAtMs));
   else await writeSetting(db, RESUME_AT_KEY, "");
+  await writeSetting(db, APPLE_PHOTOS_SYNCED_KEY, new Date().toISOString());
   options.onProgress?.(result.counts);
   await debugLog(db, {
     area: "scan",

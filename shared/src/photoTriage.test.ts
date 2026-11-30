@@ -9,6 +9,45 @@ describe("photo triage", () => {
     expect(triage([{ id: "exercise_machine", confidence: 0.3 }]).verdict).toBe("workout");
   });
 
+  it("sends takeout box + drink photos labeled with tableware, utensil, cup, and container cues", () => {
+    const takeoutLabels = [
+      { id: "container", confidence: 0.77 },
+      { id: "carton", confidence: 0.77 },
+      { id: "tableware", confidence: 0.75 },
+      { id: "utensil", confidence: 0.75 },
+      { id: "cup", confidence: 0.75 },
+      { id: "structure", confidence: 0.59 },
+      { id: "furniture", confidence: 0.55 },
+      { id: "table", confidence: 0.55 },
+    ];
+    const result = triage(takeoutLabels);
+    expect(result.verdict).toBe("food");
+    expect(sendsForAnalysis(result.verdict)).toBe(true);
+  });
+
+  it("treats takeout carton/container paired with table context as uncertain so it is analyzed", () => {
+    const result = triage([
+      { id: "container", confidence: 0.77 },
+      { id: "carton", confidence: 0.72 },
+      { id: "table", confidence: 0.55 },
+    ]);
+    expect(result.verdict).toBe("uncertain");
+    expect(sendsForAnalysis(result.verdict)).toBe(true);
+  });
+
+  it("keeps dining and drinkware signals like bowl, plate, mug, and chopsticks", () => {
+    for (const id of ["bowl", "plate", "mug", "chopsticks", "cutlery", "fork", "spoon", "bottle", "glass"]) {
+      const result = triage([{ id, confidence: 0.5 }]);
+      expect(result.verdict).toBe("food");
+      expect(sendsForAnalysis(result.verdict)).toBe(true);
+    }
+  });
+
+  it("does not false-positive on eyewear or unrelated high-confidence objects", () => {
+    expect(triage([{ id: "sunglasses", confidence: 0.9 }, { id: "person", confidence: 0.85 }]).verdict).toBe("not_relevant");
+    expect(triage([{ id: "car", confidence: 0.92 }, { id: "road", confidence: 0.8 }]).verdict).toBe("not_relevant");
+  });
+
   it("keeps a weak or low-confidence photo for analysis", () => {
     expect(triage([{ id: "food", confidence: 0.05 }, { id: "dog", confidence: 0.9 }]).verdict).toBe("uncertain");
     expect(triage([{ id: "dog", confidence: 0.29 }]).verdict).toBe("uncertain");
