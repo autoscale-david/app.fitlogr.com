@@ -28,7 +28,7 @@ export default function AccountScreen() {
       <View style={ui.card}>
         {store.account ? (
           <>
-            <Text style={ui.cardTitle}>{store.account.displayName || "Google account"}</Text>
+            <Text style={ui.cardTitle}>{store.account.displayName || "Google Account"}</Text>
             <Text style={ui.body}>{store.account.email}</Text>
             <Text style={ui.meta}>Signed in with Google. Meals, weight, and your plan sync to fitlogr.com.</Text>
             <Pressable

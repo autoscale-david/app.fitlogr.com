@@ -385,6 +385,12 @@ export const PhotoExcludeResponseSchema = z.object({
 });
 export type PhotoExcludeResponse = z.infer<typeof PhotoExcludeResponseSchema>;
 
+export const PhotoUnexcludeResponseSchema = z.object({
+  photo_id: z.string(),
+  status: z.literal("cleared"),
+});
+export type PhotoUnexcludeResponse = z.infer<typeof PhotoUnexcludeResponseSchema>;
+
 /** Item-level correction. PATCH /api/meals/:id applies this and sets is_user_edited. */
 export const MealCorrectionSchema = MealPatchSchema;
 export type MealCorrection = z.infer<typeof MealCorrectionSchema>;
@@ -472,7 +478,8 @@ export function atwaterWarning(items: readonly MealVisionItem[]): string | null 
  */
 export function explicitPickReopens(matchStatus: string | undefined, forceMeal: boolean): boolean {
   if (!forceMeal) return false;
-  return matchStatus === "non_meal" || matchStatus === "near_duplicate";
+  // Analyze Now is an explicit request. An earlier "not a meal" exclusion must not block it.
+  return matchStatus === "non_meal" || matchStatus === "near_duplicate" || matchStatus === "excluded";
 }
 
 export function matchHash(item: CheckHashItem, known: readonly KnownPhotoHash[]): CheckHashResult {

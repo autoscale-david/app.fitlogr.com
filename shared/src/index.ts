@@ -122,6 +122,7 @@ export {
   PHOTO_LIMITS,
   PhotoExcludeRequestSchema,
   PhotoExcludeResponseSchema,
+  PhotoUnexcludeResponseSchema,
   PickerImportRequestSchema,
   PickerImportSummarySchema,
   PickerSessionSchema,
@@ -157,6 +158,7 @@ export type {
   MealVisionItem,
   PhotoExcludeRequest,
   PhotoExcludeResponse,
+  PhotoUnexcludeResponse,
   PickerImportRequest,
   PickerImportSummary,
   PickerSession,
@@ -173,6 +175,7 @@ export {
   clusterMealPhotos,
   dedupeMealFrames,
   mealPhotoIds,
+  mergedMealMessage,
   nearestLoggedMeal,
 } from "./mealGroups";
 export type { DroppedMealFrame, MealPhotoStamp } from "./mealGroups";

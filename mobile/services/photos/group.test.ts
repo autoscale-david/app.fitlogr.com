@@ -15,7 +15,8 @@ function database(): SQLiteDatabase {
       capture_date TEXT,
       scan_status TEXT,
       meal_id TEXT,
-      remote_photo_id TEXT
+      remote_photo_id TEXT,
+      thumb_uri TEXT
     );
   `);
   const insert = raw.prepare(
@@ -57,5 +58,30 @@ describe("findLoggedMealContext", () => {
     expect(far).toBeNull();
     const otherDay = await findLoggedMealContext(db, [{ capturedAtMs: Date.parse("2026-11-25T19:20:00.000Z"), localDate: "2026-11-25" }]);
     expect(otherDay?.mealId).toBe("meal-c");
+  });
+
+  it("matches the 7:22 PM and 7:27 PM photos in either order on 2026-11-29", async () => {
+    const db = database();
+    const early = "2026-11-30T03:22:00.000Z";
+    const late = "2026-11-30T03:27:00.000Z";
+    const insert = `INSERT INTO local_media_assets
+       (local_asset_id, uri, content_sha256, perceptual_hash, captured_at, capture_date, scan_status, meal_id, remote_photo_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    await db.runAsync(insert, "p722", "file://722.jpg", "e".repeat(64), "5".repeat(16), early, "2026-11-29", "meal", "izakaya", "photo-722");
+    const sevenTwentySeven = await findLoggedMealContext(db, [
+      { capturedAtMs: Date.parse(late), localDate: "2026-11-29", excludeAssetIds: ["p727"] },
+    ]);
+    expect(sevenTwentySeven?.mealId).toBe("izakaya");
+    expect(sevenTwentySeven?.photos.map((photo) => photo.assetId)).toEqual(["p722"]);
+
+    await db.runAsync("UPDATE local_media_assets SET scan_status = 'excluded', meal_id = NULL WHERE local_asset_id = ?", "p722");
+    await db.runAsync(insert, "p727", "file://727.jpg", "f".repeat(64), "6".repeat(16), late, "2026-11-29", "meal", "izakaya", "photo-727");
+    const sevenTwentyTwo = await findLoggedMealContext(db, [
+      { capturedAtMs: Date.parse(early), localDate: "2026-11-29", excludeAssetIds: ["p722"] },
+    ]);
+    expect(sevenTwentyTwo?.mealId).toBe("izakaya");
+    expect(sevenTwentyTwo?.photos.map((photo) => photo.assetId)).toEqual(["p727"]);
+    const excluded = await findLoggedMealContext(db, [{ capturedAtMs: Date.parse(late), localDate: "2026-11-29" }]);
+    expect(excluded?.photos.map((photo) => photo.assetId)).toEqual(["p727"]);
   });
 });

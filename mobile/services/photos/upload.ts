@@ -7,6 +7,7 @@ import {
   dedupeMealFrames,
   explicitPickReopens,
   mealPhotoIds,
+  mergedMealMessage,
   type AnalyzePhotoResponse,
   type CheckHashesResponse,
   type Meal,
@@ -520,7 +521,7 @@ export async function importPhotoGroup(
     await persistGroupedMeals(db, analyzed, ordered);
     const assets = fresh.slice(0, room).map((photo) => {
       const index = ordered.findIndex((item) => item.assetId === photo.assetId && item.role === "new");
-      return { assetId: photo.assetId, result: resultForGroupedPhoto(analyzed, ordered, photo, index) };
+      return { assetId: photo.assetId, result: resultForGroupedPhoto(analyzed, ordered, photo, index, input.candidateMealId) };
     });
     const lead = assets.find((item) => item.result.kind === "meal")?.result ?? assets[0]?.result;
     return { kind: lead?.kind ?? "error", message: lead?.message ?? "The photo could not be sent.", retryAfterSeconds: lead?.retryAfterSeconds, assets };
@@ -651,21 +652,31 @@ export async function importPreparedCluster(db: SQLiteDatabase, photos: readonly
 async function loadContextImages(photos: readonly LoggedMealPhoto[]): Promise<GroupPhotoInput[]> {
   const loaded: GroupPhotoInput[] = [];
   for (const photo of photos) {
-    if (!photo.uri || !photo.sha256 || !photo.capturedAt || !photo.localDate) continue;
-    try {
-      const bytes = await new File(photo.uri).bytes();
-      loaded.push({
-        image: { uri: photo.uri, bytes, sha256: photo.sha256, dhash: photo.dhash, width: 0, height: 0 },
-        capturedAt: photo.capturedAt,
-        localDate: photo.localDate,
-        source: "device_library",
-        assetId: photo.assetId,
-        role: "context",
-        remotePhotoId: photo.remotePhotoId,
-      });
-    } catch {
-      continue;
+    if (!photo.sha256 || !photo.capturedAt || !photo.localDate) continue;
+    const sources = [photo.uri, photo.thumbUri].filter((uri): uri is string => Boolean(uri));
+    let bytes: Uint8Array | null = null;
+    let sourceUri: string | null = null;
+    for (const candidate of sources) {
+      try {
+        const read = await new File(candidate).bytes();
+        if (read.byteLength === 0) continue;
+        bytes = read;
+        sourceUri = candidate;
+        break;
+      } catch {
+        continue;
+      }
     }
+    if (!bytes || !sourceUri) continue;
+    loaded.push({
+      image: { uri: sourceUri, bytes, sha256: photo.sha256, dhash: photo.dhash, width: 0, height: 0 },
+      capturedAt: photo.capturedAt,
+      localDate: photo.localDate,
+      source: "device_library",
+      assetId: photo.assetId,
+      role: "context",
+      remotePhotoId: photo.remotePhotoId,
+    });
   }
   return loaded;
 }
@@ -756,7 +767,13 @@ async function saveGroupedMeal(
   });
 }
 
-function resultForGroupedPhoto(analyzed: AnalyzePhotoResponse, photos: readonly GroupPhotoInput[], photo: GroupPhotoInput, index: number): ImportResult {
+function resultForGroupedPhoto(
+  analyzed: AnalyzePhotoResponse,
+  photos: readonly GroupPhotoInput[],
+  photo: GroupPhotoInput,
+  index: number,
+  candidateMealId?: string | null,
+): ImportResult {
   const assigned = assignmentFor(analyzed, index, photo);
   const remote = remoteIdFor(analyzed, photo);
   const meal = (analyzed.meals ?? []).find((item) => item.id === assigned.mealId) ?? (analyzed.meal?.id === assigned.mealId ? analyzed.meal : null);
@@ -775,9 +792,10 @@ function resultForGroupedPhoto(analyzed: AnalyzePhotoResponse, photos: readonly 
     return { kind: "not_meal", message: workout ? "Workout photo recorded." : "That doesn't look like a meal, so it wasn't added.", ...shared };
   }
   const primary = meal?.photo_id && remote && meal.photo_id === remote;
+  const merged = Boolean(candidateMealId && assigned.mealId === candidateMealId && meal?.name);
   return {
     kind: "meal",
-    message: meal ? `Logged ${meal.name}.` : "Meal photo analyzed.",
+    message: merged && meal?.name ? mergedMealMessage(meal.name) : meal ? `Logged ${meal.name}.` : "Meal photo analyzed.",
     ...shared,
     ...(primary ? {} : { thumbVariant: photo.assetId }),
   };

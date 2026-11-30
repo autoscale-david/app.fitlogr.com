@@ -60,7 +60,7 @@ export default function SettingsScreen() {
       <View style={[ui.card, styles.list]}>
         <SummaryRow
           first
-          title={account ? account.displayName || "Google account" : "Account"}
+          title={account ? account.displayName || "Google Account" : "Account"}
           lines={account ? [account.email] : ["Not signed in · Connect Google to sync"]}
           leading={<Avatar name={account?.displayName || account?.email || null} />}
           onPress={() => router.push("/settings/account")}
@@ -83,7 +83,7 @@ export default function SettingsScreen() {
       <LockScreenSummaryToggle />
 
       <View style={ui.card}>
-        <Text style={ui.cardTitle}>Daily targets</Text>
+        <Text style={ui.cardTitle}>Daily Targets</Text>
         <NumberField label="Protein (g)" value={draft.proteinTarget} onChange={(proteinTarget) => save({ ...draft, proteinTarget })} />
         <NumberField label="Carbs (g)" value={draft.carbsTarget} onChange={(carbsTarget) => save({ ...draft, carbsTarget })} />
         <NumberField label="Fat (g)" value={draft.fatTarget} onChange={(fatTarget) => save({ ...draft, fatTarget })} />

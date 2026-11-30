@@ -10,7 +10,9 @@ import { openFitlogrDatabase } from "../../../services/db";
 import { formatLocalDateTime, localDateISO } from "../../../services/dates";
 import { prepareLibraryPhoto } from "../../../services/photos/library";
 import { importPreparedPhoto } from "../../../services/photos/upload";
-import { api } from "../../../services/api";
+import { ApiError, OfflineError, api } from "../../../services/api";
+import { queuePhotoUnexclude } from "../../../services/sync";
+import { clearLocalPhotoExclusion } from "../../../services/photos/unexclude";
 import { useStore } from "../../../services/store";
 import { colors } from "../../../theme";
 
@@ -51,6 +53,7 @@ export default function PhotoDayScreen() {
     setRowNotes((prev) => ({ ...prev, [row.id]: "Analyzing photo…" }));
     try {
       const db = await openFitlogrDatabase();
+      if (row.aiState === "excluded") await releaseExclusion(row);
       const prepared = await prepareLibraryPhoto(row.id);
       const result = await importPreparedPhoto(db, prepared, {
         capturedAt: row.capturedAt ?? new Date().toISOString(),
@@ -122,6 +125,35 @@ export default function PhotoDayScreen() {
     }
   }
 
+  async function releaseExclusion(row: AuditEntry): Promise<void> {
+    const db = await openFitlogrDatabase();
+    const remoteId = await clearLocalPhotoExclusion(db, row.id);
+    const photoId = remoteId ?? row.remotePhotoId;
+    if (!photoId) return;
+    try {
+      await api.send("DELETE", `/photos/${photoId}/exclude`);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return;
+      if (error instanceof OfflineError) {
+        await queuePhotoUnexclude(db, photoId);
+        return;
+      }
+      throw error;
+    }
+  }
+
+  async function unexcludeRow(row: AuditEntry) {
+    if (analyzingId) return;
+    try {
+      await releaseExclusion(row);
+      setRowNotes((prev) => ({ ...prev, [row.id]: "This photo can be analyzed again." }));
+      store.notifyChange();
+      await load();
+    } catch (error) {
+      setRowNotes((prev) => ({ ...prev, [row.id]: error instanceof Error ? error.message : "Could not update photo." }));
+    }
+  }
+
   async function markNotMeal(row: AuditEntry) {
     try {
       if (row.remotePhotoId) await api.send("POST", `/photos/${row.remotePhotoId}/exclude`, { reason: "not_meal" });
@@ -141,7 +173,7 @@ export default function PhotoDayScreen() {
   }
 
   return (
-    <DetailScreen title={date || "Daily log"} onReload={load}>
+    <DetailScreen title={date || "Daily Log"} onReload={load}>
       {health ? <HealthBlock health={health} /> : null}
       <Text style={[ui.cardTitle, { marginTop: 12 }]}>Photos</Text>
       <View style={styles.filters}>
@@ -219,12 +251,18 @@ export default function PhotoDayScreen() {
                     <Text style={ui.primaryText}>Analyze Now</Text>
                   )}
                 </Pressable>
-                <Pressable style={ui.secondary} disabled={analyzingId !== null} onPress={() => void markNotMeal(row)} accessibilityRole="button">
-                  <Text style={ui.secondaryText}>Not a meal</Text>
-                </Pressable>
+                {row.aiState === "excluded" ? (
+                  <Pressable style={ui.secondary} disabled={analyzingId !== null} onPress={() => void unexcludeRow(row)} accessibilityRole="button">
+                    <Text style={ui.secondaryText}>Un-Exclude</Text>
+                  </Pressable>
+                ) : (
+                  <Pressable style={ui.secondary} disabled={analyzingId !== null} onPress={() => void markNotMeal(row)} accessibilityRole="button">
+                    <Text style={ui.secondaryText}>Not a meal</Text>
+                  </Pressable>
+                )}
                 {row.mealId ? (
                   <Pressable style={ui.secondary} onPress={() => router.push({ pathname: "/meal/[id]", params: { id: row.mealId! } })} accessibilityRole="button">
-                    <Text style={ui.secondaryText}>Open meal</Text>
+                    <Text style={ui.secondaryText}>Open Meal</Text>
                   </Pressable>
                 ) : null}
               </View>
@@ -252,7 +290,7 @@ function HealthBlock({ health }: { health: DayHealth }) {
           {clock(workout.startTime)} {workout.name} · {Math.round(workout.kcal)} kcal · {workout.minutes} min
         </Text>
       ))}
-      <Text style={[ui.cardTitle, { marginTop: 8 }]}>Meals on the log</Text>
+      <Text style={[ui.cardTitle, { marginTop: 8 }]}>Meals on the Log</Text>
       {health.meals.length === 0 ? <Text style={ui.body}>No meal on this day.</Text> : null}
       {health.meals.map((meal) => (
         <Pressable key={meal.id} onPress={() => router.push({ pathname: "/meal/[id]", params: { id: meal.id } })}>

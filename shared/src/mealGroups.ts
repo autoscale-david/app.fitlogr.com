@@ -114,6 +114,11 @@ export function nearestLoggedMeal<T extends MealPhotoStamp>(
   return { mealId: best.mealId, photos: photosByMeal.get(best.mealId) ?? [] };
 }
 
+/** Shown after Analyze Now attaches a photo to a meal that is already on the log. */
+export function mergedMealMessage(mealName: string): string {
+  return `Merged with ${mealName}.`;
+}
+
 /** Primary id first. An older meal that only has `photo_id` still displays that one photo. */
 export function mealPhotoIds(input: {
   photo_id?: string | null;

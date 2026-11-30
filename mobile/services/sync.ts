@@ -61,6 +61,10 @@ export async function queuePhotoExclude(db: SQLiteDatabase, photoId: string): Pr
   await replaceOutbox(db, "photo", photoId, "POST", `/photos/${photoId}/exclude`, { reason: "not_meal" });
 }
 
+export async function queuePhotoUnexclude(db: SQLiteDatabase, photoId: string): Promise<void> {
+  await replaceOutbox(db, "photo", photoId, "DELETE", `/photos/${photoId}/exclude`, {});
+}
+
 export async function queueMealDelete(db: SQLiteDatabase, mealId: string, pendingCreate: boolean): Promise<void> {
   await db.runAsync("DELETE FROM sync_outbox WHERE entity_type = ? AND entity_id = ?", "meal", mealId);
   if (pendingCreate) return;

@@ -22,6 +22,8 @@ describe("explicit photo pick", () => {
   it("reopens a scan that said the photo was not a meal", () => {
     expect(explicitPickReopens("non_meal", true)).toBe(true);
     expect(explicitPickReopens("near_duplicate", true)).toBe(true);
+    expect(explicitPickReopens("excluded", true)).toBe(true);
+    expect(explicitPickReopens("excluded", false)).toBe(false);
     expect(explicitPickReopens("duplicate", true)).toBe(false);
     expect(explicitPickReopens("non_meal", false)).toBe(false);
   });

@@ -88,9 +88,9 @@ export default function DebugLogScreen() {
   }
 
   return (
-    <DetailScreen title="Debug log" onReload={load}>
+    <DetailScreen title="Debug Log" onReload={load}>
       <View style={ui.card}>
-        <Text style={ui.cardTitle}>Runtime & native modules</Text>
+        <Text style={ui.cardTitle}>Runtime & Native Modules</Text>
         {diag ? (
           <>
             <Text style={ui.body}>
@@ -116,7 +116,7 @@ export default function DebugLogScreen() {
         )}
         <View style={styles.actions}>
           <Pressable style={[ui.primary, styles.action]} onPress={copyReport} accessibilityRole="button">
-            <Text style={ui.primaryText}>{copied ? "Copied" : "Copy debug log"}</Text>
+            <Text style={ui.primaryText}>{copied ? "Copied" : "Copy Debug Log"}</Text>
           </Pressable>
           <Pressable style={[ui.secondary, styles.action]} onPress={shareReport} accessibilityRole="button">
             <Text style={ui.secondaryText}>Share</Text>

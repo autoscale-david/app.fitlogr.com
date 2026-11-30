@@ -10,6 +10,7 @@ export interface LoggedMealPhoto {
   capturedAt: string | null;
   localDate: string | null;
   remotePhotoId: string | null;
+  thumbUri: string | null;
 }
 
 /**
@@ -25,8 +26,19 @@ export async function findLoggedMealContext(
   const exclude = new Set(input.flatMap((photo) => photo.excludeAssetIds ?? []));
   const rows: LoggedMealPhoto[] = [];
   for (const date of dates) {
-    const found = await db.getAllAsync<LoggedMealPhoto & { local_asset_id: string; meal_id: string; content_sha256: string | null; perceptual_hash: string | null; captured_at: string | null; capture_date: string | null; remote_photo_id: string | null }>(
-      `SELECT local_asset_id, meal_id, uri, content_sha256, perceptual_hash, captured_at, capture_date, remote_photo_id
+    const found = await db.getAllAsync<
+      LoggedMealPhoto & {
+        local_asset_id: string;
+        meal_id: string;
+        content_sha256: string | null;
+        perceptual_hash: string | null;
+        captured_at: string | null;
+        capture_date: string | null;
+        remote_photo_id: string | null;
+        thumb_uri: string | null;
+      }
+    >(
+      `SELECT local_asset_id, meal_id, uri, content_sha256, perceptual_hash, captured_at, capture_date, remote_photo_id, thumb_uri
        FROM local_media_assets
        WHERE meal_id IS NOT NULL AND scan_status = 'meal' AND capture_date = ?`,
       date,
@@ -42,6 +54,7 @@ export async function findLoggedMealContext(
         capturedAt: row.captured_at,
         localDate: row.capture_date,
         remotePhotoId: row.remote_photo_id,
+        thumbUri: row.thumb_uri,
       });
     }
   }

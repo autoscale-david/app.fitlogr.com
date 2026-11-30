@@ -7,6 +7,7 @@ import {
   clusterMealPhotos,
   dedupeMealFrames,
   mealPhotoIds,
+  mergedMealMessage,
   nearestLoggedMeal,
   type MealPhotoStamp,
 } from "./mealGroups";
@@ -95,6 +96,21 @@ describe("exact frames before a group estimate", () => {
     expect(nearestLoggedMeal([stamp("second-angle", 20)], logged)?.mealId).toBe("lunch");
     expect(nearestLoggedMeal([stamp("later", 80)], logged)?.mealId).toBe("snack");
     expect(nearestLoggedMeal([stamp("tomorrow", 20, "2026-11-30")], logged)).toBeNull();
+  });
+
+  it("matches the 7:22 PM and 7:27 PM izakaya photos in either order", () => {
+    const earlier = Date.parse("2026-11-30T03:22:00.000Z");
+    const later = Date.parse("2026-11-30T03:27:00.000Z");
+    const at = (id: string, capturedAtMs: number, mealId?: string): MealPhotoStamp => ({
+      id,
+      capturedAtMs,
+      localDate: "2026-11-29",
+      ...(mealId ? { mealId } : {}),
+    });
+    expect(Math.abs(later - earlier)).toBeLessThanOrEqual(SAME_MEAL_WINDOW_MS);
+    expect(nearestLoggedMeal([at("p727", later)], [at("p722", earlier, "meal-1")])?.mealId).toBe("meal-1");
+    expect(nearestLoggedMeal([at("p722", earlier)], [at("p727", later, "meal-1")])?.mealId).toBe("meal-1");
+    expect(mergedMealMessage("Japanese Tapas / Izakaya Meal")).toBe("Merged with Japanese Tapas / Izakaya Meal.");
   });
 });
 

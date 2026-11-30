@@ -205,7 +205,7 @@ export default function MealScreen() {
     >
       <View style={styles.header}>
         <View style={styles.headerText}>
-          <Text style={styles.title}>{creating ? "Add meal" : "Edit meal"}</Text>
+          <Text style={styles.title}>{creating ? "Add Meal" : "Edit Meal"}</Text>
           <Text style={styles.date}>{formatHeading(localDate)}</Text>
         </View>
         <Pressable

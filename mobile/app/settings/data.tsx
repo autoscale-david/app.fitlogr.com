@@ -27,18 +27,18 @@ export default function MyDataScreen() {
       />
       {store.photoScan.active || store.photoScan.message ? <Text style={ui.body}>{store.photoScan.message}</Text> : null}
       <Pressable style={ui.card} onPress={() => router.push("/settings/photos")}>
-        <Text style={ui.cardTitle}>Daily log</Text>
+        <Text style={ui.cardTitle}>Daily Log</Text>
         <Text style={ui.body}>Photos, meals, and health for each day.</Text>
       </Pressable>
       <Pressable style={ui.card} onPress={() => router.push("/settings/debug")}>
-        <Text style={ui.cardTitle}>Debug log</Text>
+        <Text style={ui.cardTitle}>Debug Log</Text>
         <Text style={ui.body}>Why a photo was sent, kept, or called offline.</Text>
       </Pressable>
       <IntegrationsCard />
       <ImportHistoryCard signedIn={signedIn} />
 
       <View style={ui.card}>
-        <Text style={ui.cardTitle}>Data & privacy</Text>
+        <Text style={ui.cardTitle}>Data & Privacy</Text>
         {signedIn ? (
           <>
             <Text style={ui.body}>Download a JSON copy of your fitlogr profile, meals, photos metadata, health records, and daily summaries.</Text>

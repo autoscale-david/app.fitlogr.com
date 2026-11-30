@@ -18,6 +18,7 @@ import {
   type MealVision,
   type MealVisionItem,
   type PhotoExcludeResponse,
+  type PhotoUnexcludeResponse,
   type PhotoReference,
   type PhotoStatus,
   type PhotoUrlResponse,
@@ -82,8 +83,10 @@ export async function analyzeUploadedPhoto(
   const now = deps.now();
   const known = await loadKnown(db, userId, [metadata.content_sha256]);
   const match = matchHash(metadata, known);
-  // A photo the person picked in the Log is logged even when an automatic scan already rejected it.
-  if (match.status !== "new" && match.photo_id && !explicitPickReopens(match.status, metadata.force_meal === true)) {
+  // Analyze Now clears an earlier exclusion, then estimates the photo again.
+  if (match.status === "excluded" && match.photo_id && explicitPickReopens(match.status, metadata.force_meal === true)) {
+    await unexcludePhoto(db, userId, match.photo_id, now);
+  } else if (match.status !== "new" && match.photo_id && !explicitPickReopens(match.status, metadata.force_meal === true)) {
     return duplicateResult(db, userId, metadata, match.photo_id, match.status, now);
   }
 
@@ -341,6 +344,18 @@ export async function excludePhoto(db: D1Database, userId: string, photoId: stri
   }
   for (const id of photoIds) {
     await db
+      .prepare(
+        `INSERT INTO photo_exclusions (user_id, photo_id, content_sha256, reason, created_at)
+         SELECT user_id, id, content_sha256, 'not_meal', ?
+         FROM photos WHERE user_id = ? AND id = ? AND deleted_at IS NULL
+         ON CONFLICT(user_id, photo_id) DO UPDATE SET
+           content_sha256 = excluded.content_sha256,
+           reason = excluded.reason,
+           created_at = excluded.created_at`,
+      )
+      .bind(stamp, userId, id)
+      .run();
+    await db
       .prepare("UPDATE photos SET status = 'excluded', is_meal = 0, updated_at = ? WHERE id = ? AND user_id = ?")
       .bind(stamp, id, userId)
       .run();
@@ -357,6 +372,20 @@ export async function excludePhoto(db: D1Database, userId: string, photoId: stri
     await recomputeDailyIntake(db, userId, meal.local_date, meal.timezone, stamp);
   }
   return { photo_id: photoId, status: "excluded", meal_id: meal?.id ?? null };
+}
+
+/** Drops an exclusion so the same JPEG can be estimated again. The excluded photo row is removed; its hash is free. */
+export async function unexcludePhoto(db: D1Database, userId: string, photoId: string, now: Date): Promise<PhotoUnexcludeResponse> {
+  const row = await ownedPhoto(db, userId, photoId);
+  if (!row) throw new ApiError(404, "NOT_FOUND", "Photo not found");
+  await db.prepare("DELETE FROM photo_exclusions WHERE user_id = ? AND photo_id = ?").bind(userId, photoId).run();
+  if (row.status === "excluded") {
+    await db.prepare("DELETE FROM meal_photos WHERE photo_id = ?").bind(photoId).run();
+    await db.prepare("UPDATE meals SET photo_id = NULL, updated_at = ? WHERE user_id = ? AND photo_id = ?").bind(nowIso(now), userId, photoId).run();
+    await db.prepare("UPDATE photos SET duplicate_of_photo_id = NULL WHERE user_id = ? AND duplicate_of_photo_id = ?").bind(userId, photoId).run();
+    await db.prepare("DELETE FROM photos WHERE id = ? AND user_id = ? AND status = 'excluded'").bind(photoId, userId).run();
+  }
+  return { photo_id: photoId, status: "cleared" };
 }
 
 /**
@@ -729,6 +758,10 @@ export async function analyzeUploadedPhotos(
     if (photo.role === "context") {
       if (match.photo_id) photo.existingPhotoId = match.photo_id;
       else photo.role = "new";
+      continue;
+    }
+    if (match.status === "excluded" && match.photo_id && explicitPickReopens(match.status, photo.metadata.force_meal === true)) {
+      await unexcludePhoto(db, userId, match.photo_id, deps.now());
       continue;
     }
     if (match.status !== "new" && match.photo_id && !explicitPickReopens(match.status, photo.metadata.force_meal === true)) {

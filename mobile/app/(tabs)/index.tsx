@@ -167,10 +167,10 @@ export default function LogScreen() {
             style={styles.weightPill}
             onPress={() => router.push({ pathname: "/weight", params: { date: selected } })}
             accessibilityRole="button"
-            accessibilityLabel={weight ? `Weight ${weight}. Update weight` : "Log weight"}
+            accessibilityLabel={weight ? `Weight ${weight}. Update weight` : "Log Weight"}
           >
             <View style={[styles.weightDot, !weight && styles.weightDotEmpty]} />
-            <Text style={styles.weightText}>{weight ?? "Log weight"}</Text>
+            <Text style={styles.weightText}>{weight ?? "Log Weight"}</Text>
           </Pressable>
           <Pressable
             style={styles.avatar}

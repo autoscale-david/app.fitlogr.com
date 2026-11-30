@@ -22,7 +22,7 @@ export default function PhotoLogScreen() {
   );
 
   return (
-    <DetailScreen title="Daily log" onReload={load}>
+    <DetailScreen title="Daily Log" onReload={load}>
       {days.length === 0 ? <Text style={ui.body}>Nothing checked yet.</Text> : null}
       {days.map((day) => (
         <Pressable key={day.date} style={ui.card} onPress={() => router.push({ pathname: "/settings/photos/[date]", params: { date: day.date } })}>
@@ -38,7 +38,7 @@ export default function PhotoLogScreen() {
         {totals.photos} photos checked · {totals.food} looked like food · {totals.meals} meals
       </Text>
       <Pressable style={ui.secondary} onPress={() => router.push("/settings/debug")}>
-        <Text style={ui.secondaryText}>Debug log</Text>
+        <Text style={ui.secondaryText}>Debug Log</Text>
       </Pressable>
       <Pressable
         style={ui.secondary}

@@ -4,7 +4,7 @@ import { currentAuth, requireAuth } from "../auth/middleware";
 import { ApiError, errorBody, readJson, requireDb } from "../http";
 import type { AppEnv } from "../types";
 import { createPickerSession, importPickerSession, pickerSessionStatus } from "./picker";
-import { RateLimitError, analyzeUploadedPhoto, analyzeUploadedPhotos, checkPhotoHashes, excludePhoto, freshPhotoUrl, retryGoogleUpload } from "./service";
+import { RateLimitError, analyzeUploadedPhoto, analyzeUploadedPhotos, checkPhotoHashes, excludePhoto, freshPhotoUrl, retryGoogleUpload, unexcludePhoto } from "./service";
 
 export function registerPhotoRoutes(app: Hono<AppEnv>): void {
   app.post("/api/photos/picker/sessions", requireAuth(), async (c) => {
@@ -106,6 +106,11 @@ export function registerPhotoRoutes(app: Hono<AppEnv>): void {
   app.post("/api/photos/:id/exclude", requireAuth(), async (c) => {
     await readExcludeBody(c.req.raw);
     const result = await excludePhoto(requireDb(c.env.DB), currentAuth(c.get("auth")).userId, c.req.param("id"), c.get("deps").now());
+    return c.json(result);
+  });
+
+  app.delete("/api/photos/:id/exclude", requireAuth(), async (c) => {
+    const result = await unexcludePhoto(requireDb(c.env.DB), currentAuth(c.get("auth")).userId, c.req.param("id"), c.get("deps").now());
     return c.json(result);
   });
 }

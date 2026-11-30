@@ -61,7 +61,7 @@ export default function WeightScreen() {
     >
       <View style={styles.header}>
         <View style={styles.headerText}>
-          <Text style={styles.title}>Log weight</Text>
+          <Text style={styles.title}>Log Weight</Text>
           <Text style={styles.body}>{formatHeading(date)}</Text>
         </View>
         <Pressable onPress={() => router.back()} hitSlop={10} accessibilityRole="button">

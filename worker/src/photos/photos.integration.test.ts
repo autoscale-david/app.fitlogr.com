@@ -442,6 +442,63 @@ describe("meal photo analysis", () => {
     expect(body.meal.photo_id).toBe(created.photo.id);
     expect(body.meal.items.map((item: { name: string }) => item.name)).toEqual(["Edamame"]);
   });
+
+  it("clears a photo exclusion and lets Analyze Now estimate that JPEG again", async () => {
+    const user = await signIn("unexclude");
+    await consent(user.access_token);
+    const image = jpeg(31);
+    const hash = "4444444444444444";
+    const first = await analyze(user.access_token, image, hash, { upload_to_google_photos: false });
+    expect(first.status).toBe(201);
+    const saved = await first.json();
+    const excluded = await post(`/api/photos/${saved.photo.id}/exclude`, { reason: "not_meal" }, user.access_token);
+    expect(excluded.status).toBe(200);
+    const exclusion = await database
+      .prepare("SELECT reason, content_sha256 FROM photo_exclusions WHERE photo_id = ?")
+      .bind(saved.photo.id)
+      .first<{ reason: string; content_sha256: string }>();
+    expect(exclusion?.reason).toBe("not_meal");
+    expect(exclusion?.content_sha256).toBe(await sha256HexBytes(image));
+    const blocked = await post("/api/photos/check-hashes", { items: [{ content_sha256: await sha256HexBytes(image) }] }, user.access_token);
+    expect((await blocked.json()).results[0].status).toBe("excluded");
+
+    const stuck = await analyze(user.access_token, image, hash, { upload_to_google_photos: false });
+    expect(stuck.status).toBe(200);
+    expect((await stuck.json()).outcome).toBe("duplicate");
+    const still = await database.prepare("SELECT status FROM photos WHERE id = ?").bind(saved.photo.id).first<{ status: string }>();
+    expect(still?.status).toBe("excluded");
+
+    const forced = await analyze(user.access_token, image, hash, { upload_to_google_photos: false, force_meal: true });
+    expect(forced.status).toBe(201);
+    const again = await forced.json();
+    expect(again.outcome).toBe("meal");
+    expect(again.photo.id).not.toBe(saved.photo.id);
+    const clearedRows = await database.prepare("SELECT COUNT(*) AS n FROM photo_exclusions WHERE user_id = ?").bind(user.userId).first<{ n: number }>();
+    expect(clearedRows?.n).toBe(0);
+    const oldPhoto = await database.prepare("SELECT COUNT(*) AS n FROM photos WHERE id = ?").bind(saved.photo.id).first<{ n: number }>();
+    expect(oldPhoto?.n).toBe(0);
+    const live = await database.prepare("SELECT COUNT(*) AS n FROM meals WHERE user_id = ? AND deleted_at IS NULL").bind(user.userId).first<{ n: number }>();
+    expect(live?.n).toBe(1);
+
+    expect((await post(`/api/photos/${again.photo.id}/exclude`, { reason: "not_meal" }, user.access_token)).status).toBe(200);
+    const removed = await del(`/api/photos/${again.photo.id}/exclude`, user.access_token);
+    expect(removed.status).toBe(200);
+    expect((await removed.json()).status).toBe("cleared");
+    const none = await database.prepare("SELECT COUNT(*) AS n FROM photo_exclusions WHERE user_id = ?").bind(user.userId).first<{ n: number }>();
+    expect(none?.n).toBe(0);
+    const open = await post("/api/photos/check-hashes", { items: [{ content_sha256: await sha256HexBytes(image) }] }, user.access_token);
+    expect((await open.json()).results[0].status).toBe("new");
+    const restored = await analyze(user.access_token, image, hash, { upload_to_google_photos: false, force_meal: true });
+    expect(restored.status).toBe(201);
+    expect((await restored.json()).outcome).toBe("meal");
+  });
+
+  it("merges the second manual analyze into the first meal for both 7:22 and 7:27 orders", async () => {
+    const early = "2026-11-30T03:22:00.000Z";
+    const late = "2026-11-30T03:27:00.000Z";
+    await expectMergedOrder("order-early", jpeg(41), "5555555555555555", early, jpeg(42), "6666666666666666", late);
+    await expectMergedOrder("order-late", jpeg(43), "7777777777777777", late, jpeg(44), "8888888888888888", early);
+  });
 });
 
 async function signIn(name: string) {
@@ -488,12 +545,17 @@ async function consent(token: string) {
 }
 
 async function analyze(token: string, image: Uint8Array, dhash: string, extra: Record<string, unknown> = {}) {
+  const capturedAt = typeof extra.captured_at === "string" ? extra.captured_at : "2026-11-23T19:30:00.000Z";
+  const localDate = typeof extra.local_date === "string" ? extra.local_date : "2026-11-23";
+  const rest = { ...extra };
+  delete rest.captured_at;
+  delete rest.local_date;
   const metadata = {
-    ...extra,
+    ...rest,
     content_sha256: await sha256HexBytes(image),
     perceptual_hash: dhash,
-    captured_at: "2026-11-23T19:30:00.000Z",
-    local_date: "2026-11-23",
+    captured_at: capturedAt,
+    local_date: localDate,
     timezone: "America/Los_Angeles",
     source: "manual",
   };
@@ -521,7 +583,7 @@ async function googleUpload(token: string, photoId: string, image: Uint8Array) {
 
 async function analyzeGroup(
   token: string,
-  photos: { image: Uint8Array; dhash: string; capturedAt: string; role?: "new" | "context" }[],
+  photos: { image: Uint8Array; dhash: string; capturedAt: string; role?: "new" | "context"; localDate?: string; forceMeal?: boolean }[],
   candidateMealId?: string,
 ) {
   const metadata = {
@@ -532,10 +594,11 @@ async function analyzeGroup(
         content_sha256: await sha256HexBytes(photo.image),
         perceptual_hash: photo.dhash,
         captured_at: photo.capturedAt,
-        local_date: "2026-11-23",
+        local_date: photo.localDate ?? "2026-11-23",
         timezone: "America/Los_Angeles",
         source: "manual" as const,
         upload_to_google_photos: false,
+        ...(photo.forceMeal ? { force_meal: true } : {}),
       })),
     ),
   };
@@ -759,6 +822,54 @@ async function signIdToken(payload: Record<string, unknown>): Promise<string> {
   const encoded = `${jsonToBase64Url({ alg: "RS256", typ: "JWT", kid: "test-key" })}.${jsonToBase64Url(payload)}`;
   const signature = await crypto.subtle.sign({ name: "RSASSA-PKCS1-v1_5" }, privateKey, encodeUtf8(encoded));
   return `${encoded}.${bytesToBase64Url(new Uint8Array(signature))}`;
+}
+
+async function expectMergedOrder(
+  name: string,
+  firstImage: Uint8Array,
+  firstHash: string,
+  firstAt: string,
+  secondImage: Uint8Array,
+  secondHash: string,
+  secondAt: string,
+) {
+  const user = await signIn(name);
+  await consent(user.access_token);
+  groupMode = "same";
+  const createdResponse = await analyze(user.access_token, firstImage, firstHash, {
+    captured_at: firstAt,
+    local_date: "2026-11-29",
+    upload_to_google_photos: false,
+    force_meal: true,
+  });
+  expect(createdResponse.status).toBe(201);
+  const created = await createdResponse.json();
+  const mergedResponse = await analyzeGroup(
+    user.access_token,
+    [
+      { image: firstImage, dhash: firstHash, capturedAt: firstAt, localDate: "2026-11-29", role: "context" },
+      { image: secondImage, dhash: secondHash, capturedAt: secondAt, localDate: "2026-11-29", role: "new", forceMeal: true },
+    ],
+    created.meal.id,
+  );
+  expect(mergedResponse.status).toBe(200);
+  const body = await mergedResponse.json();
+  expect(lastVisionImages).toBe(2);
+  expect(body.same_meal).toBe(true);
+  expect(body.meal.id).toBe(created.meal.id);
+  expect(body.meal.photo_ids).toHaveLength(2);
+  expect(body.meal.photo_ids).toContain(created.photo.id);
+  expect(body.meal.items.map((item: { name: string }) => item.name).sort()).toEqual(["Agedashi tofu", "Edamame", "Karaage"]);
+  const attached = body.groups.find((group: { photo_indexes: number[] }) => group.photo_indexes[0] === 1);
+  expect(attached).toMatchObject({ outcome: "attached", meal_id: created.meal.id });
+  const live = await database.prepare("SELECT COUNT(*) AS n FROM meals WHERE user_id = ? AND deleted_at IS NULL").bind(user.userId).first<{ n: number }>();
+  expect(live?.n).toBe(1);
+  const linked = await database.prepare("SELECT COUNT(*) AS n FROM meal_photos WHERE meal_id = ?").bind(created.meal.id).first<{ n: number }>();
+  expect(linked?.n).toBe(2);
+}
+
+function del(path: string, token: string) {
+  return app.request(`https://fitlogr.com${path}`, { method: "DELETE", headers: { authorization: `Bearer ${token}` } }, env());
 }
 
 function post(path: string, body: unknown, token?: string) {
