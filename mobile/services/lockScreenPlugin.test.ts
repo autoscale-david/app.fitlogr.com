@@ -232,7 +232,7 @@ describe("lock screen config plugin", () => {
     expect(config.extra?.eas?.build?.experimental?.ios?.appExtensions).toEqual([
       { targetName: "LockScreenSummaryWidget", bundleIdentifier: "com.fitlogr.app.LockScreenSummaryWidget" },
     ]);
-    expect(config.plugins).toContain("lock-screen-summary");
+    expect(config.plugins).toContain("./modules/lock-screen-summary/app.plugin.js");
     expect(config.ios?.infoPlist?.NSSupportsLiveActivities).toBe(true);
     expect(config.scheme).toBe("fitlogr");
   });

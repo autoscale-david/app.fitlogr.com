@@ -1,6 +1,6 @@
 import type { LockScreenSummaryState } from "@fitlogr/shared";
 import { buildLockScreenSummary, effectiveSnapshot } from "@fitlogr/shared";
-import LockScreenSummary, { type LockScreenSummaryNative } from "lock-screen-summary";
+import LockScreenSummary, { type LockScreenSummaryNative } from "../modules/lock-screen-summary";
 import { Platform } from "react-native";
 import { localDateISO } from "./dates";
 import { loadDay, openFitlogrDatabase, readGoals, readSetting, writeSetting } from "./db";

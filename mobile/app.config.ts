@@ -78,7 +78,8 @@ const config: ExpoConfig = {
         background: true,
       },
     ],
-    "lock-screen-summary",
+    // File path, not the package name: `expo config` runs before npm links this local module.
+    "./modules/lock-screen-summary/app.plugin.js",
     [
       "expo-splash-screen",
       {
