@@ -7,7 +7,6 @@ import { localCaptureFromExif } from "@fitlogr/shared";
 import { MealPhotoConsent } from "./MealPhotoConsent";
 import { openFitlogrDatabase } from "../services/db";
 import { localDateISO } from "../services/dates";
-import { isDebugUserEmail } from "../services/debugUsers";
 import { formatDayPhotoSummary, summarizeAuditDay, type DayPhotoSummary } from "../services/engine/auditQuery";
 import { isExpoGo } from "../services/expoGo";
 import { useStore } from "../services/store";
@@ -94,7 +93,6 @@ export function MealPhotoPicker({ selectedDate = localDateISO(), onManual }: { s
   }
 
   const dayLine = daySummary && daySummary.checked > 0 ? formatDayPhotoSummary(daySummary) : null;
-  const showDebugLink = store.mode === "account" && isDebugUserEmail(store.account?.email);
 
   return (
     <View style={styles.wrap}>
@@ -141,17 +139,15 @@ export function MealPhotoPicker({ selectedDate = localDateISO(), onManual }: { s
       ) : !busy && !store.photoScan.active && dayLine && !accessPrompt ? (
         <Text style={styles.note}>{dayLine}</Text>
       ) : null}
-      {showDebugLink ? (
-        <Pressable
-          style={styles.debugLink}
-          onPress={() => router.push("/settings/debug")}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel="View debug log"
-        >
-          <Text style={styles.debugLinkText}>View debug log</Text>
-        </Pressable>
-      ) : null}
+      <Pressable
+        style={styles.debugLink}
+        onPress={() => router.push("/settings/debug")}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel="View Debug Log"
+      >
+        <Text style={styles.debugLinkText}>View Debug Log</Text>
+      </Pressable>
       <MealPhotoConsent
         visible={consentOpen}
         onDecline={() => {

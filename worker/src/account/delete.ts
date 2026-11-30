@@ -10,6 +10,7 @@ export async function deleteAccount(db: D1Database, userId: string, now: Date): 
     db.prepare("DELETE FROM meal_items WHERE user_id = ?").bind(userId),
     db.prepare("DELETE FROM meals WHERE user_id = ?").bind(userId),
     db.prepare("DELETE FROM photos WHERE user_id = ?").bind(userId),
+    db.prepare("DELETE FROM photo_error_reports WHERE user_id = ?").bind(userId),
     db.prepare("DELETE FROM health_records WHERE user_id = ?").bind(userId),
     db.prepare("DELETE FROM daily_summaries WHERE user_id = ?").bind(userId),
     db.prepare("DELETE FROM sync_checkpoints WHERE user_id = ?").bind(userId),

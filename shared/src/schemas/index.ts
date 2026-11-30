@@ -38,6 +38,8 @@ export { SettingsSchema, SettingsUpdateSchema } from "./settings";
 export type { Settings, SettingsUpdate } from "./settings";
 export { SyncChangesResponseSchema, SyncQuerySchema } from "./sync";
 export type { SyncChangesResponse, SyncQuery } from "./sync";
+export { PhotoErrorReportRequestSchema, PhotoErrorReportResponseSchema } from "./errorReports";
+export type { ExpectedErrorCategory, PhotoErrorReportRequest, PhotoErrorReportResponse } from "./errorReports";
 export {
   AccountDeleteRequestSchema,
   AccountDeleteResponseSchema,

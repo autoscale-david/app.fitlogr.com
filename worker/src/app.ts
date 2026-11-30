@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { ApiError, errorBody, jsonError } from "./http";
 import { registerHealthRoutes } from "./health/routes";
+import { registerErrorReportRoutes } from "./photos/errorReportRoutes";
 import { registerPhotoRoutes } from "./photos/routes";
 import { registerAccountRoutes } from "./routes/account";
 import { registerReviewRoutes } from "./routes/review";
@@ -60,6 +61,7 @@ export function createApp(deps: AppDeps = { fetch: globalThis.fetch.bind(globalT
   registerWeightRoutes(app);
   registerMealRoutes(app);
   registerPhotoRoutes(app);
+  registerErrorReportRoutes(app);
   registerSyncRoutes(app);
   registerHealthRoutes(app);
   registerReviewRoutes(app);

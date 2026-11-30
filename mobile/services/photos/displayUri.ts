@@ -27,6 +27,8 @@ export interface PhotoQuery {
   photoUrls?: readonly string[] | null;
   /** URIs that already failed to decode. They are skipped once so a dead file can fall through. */
   reject?: readonly string[] | null;
+  /** Local library id. Used only so two photos without a meal or server id do not share one cache entry. */
+  assetId?: string | null;
 }
 
 export interface DisplayPhoto {
@@ -70,11 +72,13 @@ export function resetPhotoDisplayCache(): void {
   inflight.clear();
 }
 
-export function mealPhotoCacheKey(input: { photoId?: string | null; mealId?: string | null }): string {
+export function mealPhotoCacheKey(input: { photoId?: string | null; mealId?: string | null; assetId?: string | null }): string {
   const photo = input.photoId?.trim() ?? "";
   if (photo) return `photo:${photo}`;
   const meal = input.mealId?.trim() ?? "";
-  return meal ? `meal:${meal}` : "";
+  if (meal) return `meal:${meal}`;
+  const asset = input.assetId?.trim() ?? "";
+  return asset ? `asset:${asset}` : "";
 }
 
 export function rememberResolvedUri(

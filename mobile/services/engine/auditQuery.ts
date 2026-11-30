@@ -31,12 +31,23 @@ export interface AuditEntry {
   id: string;
   capturedAt: string | null;
   captureDate: string;
+  photoSource: string | null;
+  uri: string | null;
   verdict: string | null;
   labels: { id: string; confidence: number }[];
   aiState: string;
   classification: string | null;
   confidence: number | null;
-  estimate: { name?: string; kcal?: number; items?: { name: string; kcal: number }[]; reason?: string; protein_g?: number; carbs_g?: number; fat_g?: number } | null;
+  estimate: {
+    name?: string;
+    kcal?: number;
+    kind?: string;
+    items?: { name: string; kcal: number }[];
+    reason?: string;
+    protein_g?: number;
+    carbs_g?: number;
+    fat_g?: number;
+  } | null;
   remotePhotoId: string | null;
   mealId: string | null;
   thumbUri: string | null;
@@ -167,6 +178,8 @@ export async function listAuditEntries(db: SQLiteDatabase, date: string, filter:
     local_asset_id: string;
     captured_at: string | null;
     capture_date: string;
+    photo_source: string | null;
+    uri: string | null;
     verdict: string | null;
     labels_json: string | null;
     scan_status: string;
@@ -185,7 +198,7 @@ export async function listAuditEntries(db: SQLiteDatabase, date: string, filter:
     meal_carbs_g: number | null;
     meal_fat_g: number | null;
   }>(
-    `SELECT a.local_asset_id, a.captured_at, a.capture_date, a.verdict, a.labels_json, a.scan_status,
+    `SELECT a.local_asset_id, a.captured_at, a.capture_date, a.photo_source, a.uri, a.verdict, a.labels_json, a.scan_status,
             a.ai_classification, a.ai_confidence, a.ai_estimate_json, a.remote_photo_id, a.meal_id,
             a.thumb_uri, a.last_error, a.classified_at, a.ai_at,
             m.name AS meal_name, m.calories_kcal AS meal_kcal, m.protein_g AS meal_protein_g,
@@ -213,6 +226,8 @@ export async function listAuditEntries(db: SQLiteDatabase, date: string, filter:
       id: row.local_asset_id,
       capturedAt: row.captured_at,
       captureDate: row.capture_date,
+      photoSource: row.photo_source,
+      uri: row.uri,
       verdict: row.verdict,
       labels: parseLabels(row.labels_json),
       aiState: row.scan_status,

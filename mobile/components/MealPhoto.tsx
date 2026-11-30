@@ -18,6 +18,8 @@ interface MealPhotoProps {
   photoId?: string | null;
   photoUrls?: readonly string[] | null;
   mealId?: string | null;
+  /** Library id for a photo that has no server id yet, so its display cache stays its own. */
+  assetId?: string | null;
   localDate?: string | null;
   eatenAt?: string | null;
   size?: number;
@@ -51,6 +53,7 @@ function MealPhotoView({
   photoId,
   photoUrls,
   mealId,
+  assetId,
   localDate,
   eatenAt,
   size = 74,
@@ -59,9 +62,9 @@ function MealPhotoView({
   detailed = false,
 }: MealPhotoProps) {
   const urls = useStablePhotoUrls(photoUrls);
-  const key = mealPhotoCacheKey({ photoId, mealId });
+  const key = mealPhotoCacheKey({ photoId, mealId, assetId });
   const urlKey = urls.join("\0");
-  const [shown, setShown] = useState(() => ({ key, photo: framePhoto({ photoId, mealId, photoUrls: urls }) }));
+  const [shown, setShown] = useState(() => ({ key, photo: framePhoto({ photoId, mealId, assetId, photoUrls: urls }) }));
   const [failed, setFailed] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const didFallback = useRef(false);
@@ -70,11 +73,11 @@ function MealPhotoView({
     didFallback.current = false;
     setFailed(false);
     setNote(null);
-    setShown({ key, photo: framePhoto({ photoId, mealId, photoUrls: urls }) });
+    setShown({ key, photo: framePhoto({ photoId, mealId, assetId, photoUrls: urls }) });
   }
 
   useEffect(() => {
-    const query: PhotoQuery = { photoId, mealId, localDate, eatenAt, photoUrls: urls };
+    const query: PhotoQuery = { photoId, mealId, assetId, localDate, eatenAt, photoUrls: urls };
     const ready = framePhoto(query);
     if (ready) {
       setFailed(false);
@@ -98,7 +101,7 @@ function MealPhotoView({
     return () => {
       cancelled = true;
     };
-  }, [key, urlKey, localDate, eatenAt, photoId, mealId, urls]);
+  }, [key, urlKey, localDate, eatenAt, photoId, mealId, assetId, urls]);
 
   function onImageError() {
     const uri = shown.photo?.uri;
@@ -109,7 +112,7 @@ function MealPhotoView({
     }
     didFallback.current = true;
     forgetResolvedUri(key);
-    void resolveMealPhotoForView({ photoId, mealId, localDate, eatenAt, photoUrls: urls, reject: [uri] }).then((result) => {
+    void resolveMealPhotoForView({ photoId, mealId, assetId, localDate, eatenAt, photoUrls: urls, reject: [uri] }).then((result) => {
       if (result.photo && result.photo.uri !== uri) {
         setFailed(false);
         setNote(null);
@@ -147,6 +150,7 @@ function sameMealPhoto(left: MealPhotoProps, right: MealPhotoProps): boolean {
   return (
     left.photoId === right.photoId &&
     left.mealId === right.mealId &&
+    left.assetId === right.assetId &&
     left.localDate === right.localDate &&
     left.eatenAt === right.eatenAt &&
     left.size === right.size &&

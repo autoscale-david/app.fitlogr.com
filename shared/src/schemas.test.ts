@@ -5,6 +5,7 @@ import {
   AuthStartRequestSchema,
   DailyInsightSchema,
   MealWriteSchema,
+  PhotoErrorReportRequestSchema,
   SettingsUpdateSchema,
   SyncChangesResponseSchema,
   TrendsQuerySchema,
@@ -103,5 +104,27 @@ describe("stage 5 review schemas", () => {
       }).success,
     ).toBe(true);
     expect(AccountExportSchema.safeParse({ exported_at: "not-a-date" }).success).toBe(false);
+  });
+
+  it("accepts a photo error report and rejects a bad category", () => {
+    const parsed = PhotoErrorReportRequestSchema.safeParse({
+      id: "11111111-1111-4111-8111-111111111111",
+      local_asset_id: "ph://ABC/L0/001",
+      photo_id: null,
+      capture_date: "2026-11-29",
+      expected_category: "meal",
+      expected_label: "",
+      expected_calories_kcal: null,
+      expected_protein_g: 20,
+      expected_carbs_g: null,
+      expected_fat_g: 8,
+    });
+    expect(parsed.success).toBe(true);
+    expect(PhotoErrorReportRequestSchema.safeParse({
+      id: "11111111-1111-4111-8111-111111111111",
+      local_asset_id: "ph://ABC",
+      capture_date: "2026-11-29",
+      expected_category: "snack",
+    }).success).toBe(false);
   });
 });

@@ -1,51 +1,104 @@
 import { useCallback, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
-import { Image } from "expo-image";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import type { PhotoErrorReportRequest } from "@fitlogr/shared";
+import { MealPhoto } from "../../../components/MealPhoto";
+import { ReportErrorSheet } from "../../../components/ReportErrorSheet";
 import { DetailScreen, ui } from "../../../components/settingsUi";
-import { dayHealth, listAuditEntries, type AuditEntry, type AuditFilter, type DayHealth } from "../../../services/engine/auditQuery";
+import { api, ApiError, OfflineError } from "../../../services/api";
+import { copyText } from "../../../services/copyText";
+import {
+  buildDayDebugData,
+  buildEventDebugData,
+  eventPhotoUrls,
+  formatDebugDayCounts,
+  formatDebugJson,
+  formatReportSummary,
+  formatStoredError,
+  linkedWorkoutForEvent,
+  sameStoredError,
+  type EventDebugInput,
+} from "../../../services/debugCopy";
+import { dayHealth, listAuditEntries, type AuditEntry, type DayHealth, type DayWorkout } from "../../../services/engine/auditQuery";
 import { debugLog } from "../../../services/engine/debugLog";
 import { copyMealThumb } from "../../../services/engine/thumbs";
 import { openFitlogrDatabase } from "../../../services/db";
 import { formatLocalDateTime, localDateISO } from "../../../services/dates";
 import { prepareLibraryPhoto } from "../../../services/photos/library";
 import { importPreparedPhoto } from "../../../services/photos/upload";
-import { ApiError, OfflineError, api } from "../../../services/api";
+import { listPhotoErrorReports, savePhotoErrorReport, type PhotoErrorReport } from "../../../services/photos/errorReports";
 import { queuePhotoUnexclude } from "../../../services/sync";
 import { clearLocalPhotoExclusion } from "../../../services/photos/unexclude";
 import { useStore } from "../../../services/store";
 import { colors } from "../../../theme";
 
-const FILTERS: { id: AuditFilter; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "sent", label: "Sent to AI" },
-  { id: "meals", label: "Meals" },
-  { id: "kept", label: "Kept on phone" },
-];
-
 export default function PhotoDayScreen() {
   const params = useLocalSearchParams<{ date: string }>();
-  const date = params.date;
+  const date = typeof params.date === "string" ? params.date : "";
   const store = useStore();
-  const [filter, setFilter] = useState<AuditFilter>("all");
   const [rows, setRows] = useState<AuditEntry[]>([]);
   const [health, setHealth] = useState<DayHealth | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [reports, setReports] = useState<PhotoErrorReport[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
   const [analyzingId, setAnalyzingId] = useState<string | null>(null);
   const [rowNotes, setRowNotes] = useState<Record<string, string>>({});
+  const [confirmations, setConfirmations] = useState<Record<string, string>>({});
+  const [reportFor, setReportFor] = useState<AuditEntry | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    if (!date) return;
-    const db = await openFitlogrDatabase();
-    setRows(await listAuditEntries(db, date, filter));
-    setHealth(await dayHealth(db, date));
-  }, [date, filter]);
+    if (!date) {
+      setReady(true);
+      return;
+    }
+    setLoadError(null);
+    try {
+      const db = await openFitlogrDatabase();
+      const [nextRows, nextHealth, nextReports] = await Promise.all([
+        listAuditEntries(db, date, "all"),
+        dayHealth(db, date),
+        listPhotoErrorReports(db, date),
+      ]);
+      setRows(nextRows);
+      setHealth(nextHealth);
+      setReports(nextReports);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Could not read this day.");
+    } finally {
+      setReady(true);
+    }
+  }, [date]);
 
   useFocusEffect(
     useCallback(() => {
       void load();
     }, [load]),
   );
+
+  const counts = dayCounts(rows, health);
+  const events = rows.map((row) => eventInput(row, health, reports));
+
+  function markCopied(key: string) {
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey((current) => (current === key ? null : current)), 2500);
+  }
+
+  function copyDay() {
+    const text = formatDebugJson(
+      buildDayDebugData({
+        date,
+        counts,
+        health,
+        events,
+      }),
+    );
+    if (copyText(text)) markCopied("day");
+  }
+
+  function copyEvent(input: EventDebugInput) {
+    if (copyText(formatDebugJson(buildEventDebugData(input)))) markCopied(input.row.id);
+  }
 
   async function analyzeRow(row: AuditEntry) {
     if (analyzingId) return;
@@ -57,7 +110,7 @@ export default function PhotoDayScreen() {
       const prepared = await prepareLibraryPhoto(row.id);
       const result = await importPreparedPhoto(db, prepared, {
         capturedAt: row.capturedAt ?? new Date().toISOString(),
-        localDate: row.captureDate || localDateISO(),
+        localDate: row.captureDate || date || localDateISO(),
         source: "device_library",
         assetId: row.id,
         forceMeal: true,
@@ -113,7 +166,6 @@ export default function PhotoDayScreen() {
         detail: { assetId: row.id, kind: result.kind, mealId: result.mealId ?? null, kcal: result.kcal ?? null },
       });
       setRowNotes((prev) => ({ ...prev, [row.id]: result.message }));
-      // Immediately notify the shared store so Today's Log tab updates right away, then refresh this screen and sync.
       store.notifyChange();
       await load();
       if (result.kind === "meal" || result.kind === "duplicate") void store.sync(true, false);
@@ -164,7 +216,6 @@ export default function PhotoDayScreen() {
         new Date().toISOString(),
         row.id,
       );
-      setSelected(null);
       store.notifyChange();
       await load();
     } catch (error) {
@@ -173,108 +224,148 @@ export default function PhotoDayScreen() {
   }
 
   return (
-    <DetailScreen title={date || "Daily Log"} onReload={load}>
-      {health ? <HealthBlock health={health} /> : null}
-      <Text style={[ui.cardTitle, { marginTop: 12 }]}>Photos</Text>
-      <View style={styles.filters}>
-        {FILTERS.map((item) => (
-          <Pressable key={item.id} onPress={() => setFilter(item.id)} style={[styles.chip, filter === item.id && styles.chipOn]}>
-            <Text style={styles.chipText}>{item.label}</Text>
-          </Pressable>
-        ))}
+    <DetailScreen title={date || "Debug Log"} onReload={load}>
+      <Pressable style={ui.primary} onPress={copyDay} accessibilityRole="button" accessibilityLabel="Copy Debug Data">
+        <Text style={ui.primaryText}>{copiedKey === "day" ? "Copied" : "Copy Debug Data"}</Text>
+      </Pressable>
+      {loadError ? <Text style={ui.error}>{loadError}</Text> : null}
+      <View style={ui.card}>
+        <Text style={ui.cardTitle}>{formatDebugDayCounts(counts)}</Text>
+        {health ? <HealthLines health={health} /> : null}
       </View>
-      {rows.length === 0 ? <Text style={ui.body}>No photos for this filter.</Text> : null}
-      {rows.map((row) => {
-        const expanded = selected === row.id;
+      {ready && rows.length === 0 ? <Text style={ui.body}>No photos for this day.</Text> : null}
+      {events.map((input) => {
+        const row = input.row;
         const busy = analyzingId === row.id;
-        const rowNote = rowNotes[row.id];
-        const statusText = aiLine(row);
-        const macros = formatMacros(row.estimate);
+        const errorText = formatStoredError(row.error);
+        const note = rowNotes[row.id];
+        const showNote = Boolean(note) && !sameStoredError(note, row.error);
+        const latest = input.reports?.[0] ?? null;
+        const meal = health?.meals.find((item) => item.id === row.mealId) ?? null;
         return (
-          <View key={row.id}>
-            <Pressable
-              style={styles.line}
-              onPress={() => setSelected((current) => (current === row.id ? null : row.id))}
-              accessibilityRole="button"
-              accessibilityState={{ expanded }}
-            >
-              <PhotoThumb row={row} />
-              <View style={{ flex: 1 }}>
-                <Text style={ui.cardTitle}>{clock(row.capturedAt)}</Text>
+          <View key={row.id} style={ui.card}>
+            <MealPhoto
+              photoId={row.remotePhotoId}
+              mealId={row.mealId}
+              assetId={row.id}
+              photoUrls={eventPhotoUrls(row)}
+              localDate={row.captureDate || date}
+              eatenAt={row.capturedAt}
+              size={280}
+              height={180}
+              radius={12}
+              detailed
+            />
+            <Text style={[ui.cardTitle, styles.section]}>Details</Text>
+            <Text style={ui.body}>{clock(row.capturedAt)}</Text>
+            <Text style={ui.body}>
+              {row.verdict ?? "unchecked"}
+              {row.labels.length ? ` · ${row.labels.map((label) => `${label.id} ${Math.round(label.confidence * 100)}%`).join(" · ")}` : " · No labels"}
+            </Text>
+            <Text style={ui.meta}>Status: {aiLine(row)}</Text>
+            {meal ? (
+              <Pressable onPress={() => router.push({ pathname: "/meal/[id]", params: { id: meal.id } })} accessibilityRole="button">
                 <Text style={ui.body}>
-                  {row.verdict ?? "unchecked"}
-                  {row.labels[0] ? ` · ${row.labels[0].id} ${Math.round(row.labels[0].confidence * 100)}%` : ""}
+                  Linked meal: {clock(meal.eatenAt)} {meal.name} · {Math.round(meal.kcal)} kcal
                 </Text>
-                <Text style={ui.meta}>
-                  {statusText}
-                  {row.estimate?.kcal !== undefined && row.aiState !== "duplicate" ? ` · ${Math.round(row.estimate.kcal)} kcal` : ""}
-                  {row.aiState === "meal" && !row.mealId ? " · not on the log" : ""}
-                </Text>
-              </View>
-              <Text style={ui.meta}>{expanded ? "▲" : "▼"}</Text>
-            </Pressable>
-            {expanded ? (
-              <View style={[ui.card, styles.inlineDetail]}>
-                <PhotoThumb row={row} large />
-                <Text style={[ui.cardTitle, { marginTop: 8 }]}>
-                  {row.estimate?.name
-                    ? `${row.estimate.name}${row.estimate.kcal !== undefined ? ` · ${Math.round(row.estimate.kcal)} kcal` : ""}`
-                    : statusText}
-                </Text>
-                {macros ? <Text style={ui.body}>{macros}</Text> : null}
-                {row.estimate?.items?.length ? (
-                  <Text style={ui.meta}>
-                    {row.estimate.items.map((item) => `${item.name} ${Math.round(item.kcal)} kcal`).join(" · ")}
-                  </Text>
-                ) : null}
-                {row.estimate?.reason ? <Text style={ui.body}>{row.estimate.reason}</Text> : null}
-                <Text style={ui.meta}>
-                  Status: {statusText}
-                </Text>
-                <Text style={ui.body}>
-                  {row.labels.map((label) => `${label.id} ${Math.round(label.confidence * 100)}%`).join(" · ") || "No labels"}
-                </Text>
-                <Text style={ui.meta}>
-                  Classified {formatLocalDateTime(row.classifiedAt) ?? "—"} · Analyzed {formatLocalDateTime(row.aiAt) ?? "—"}
-                </Text>
-                {row.error ? <Text style={ui.error}>{row.error}</Text> : null}
-                {rowNote ? <Text style={ui.body}>{rowNote}</Text> : null}
-                <Pressable
-                  style={ui.primary}
-                  disabled={analyzingId !== null}
-                  onPress={() => void analyzeRow(row)}
-                  accessibilityRole="button"
-                >
-                  {busy ? (
-                    <ActivityIndicator color="#062214" />
-                  ) : (
-                    <Text style={ui.primaryText}>Analyze Now</Text>
-                  )}
-                </Pressable>
-                {row.aiState === "excluded" ? (
-                  <Pressable style={ui.secondary} disabled={analyzingId !== null} onPress={() => void unexcludeRow(row)} accessibilityRole="button">
-                    <Text style={ui.secondaryText}>Un-Exclude</Text>
-                  </Pressable>
-                ) : (
-                  <Pressable style={ui.secondary} disabled={analyzingId !== null} onPress={() => void markNotMeal(row)} accessibilityRole="button">
-                    <Text style={ui.secondaryText}>Not a meal</Text>
-                  </Pressable>
-                )}
-                {row.mealId ? (
-                  <Pressable style={ui.secondary} onPress={() => router.push({ pathname: "/meal/[id]", params: { id: row.mealId! } })} accessibilityRole="button">
-                    <Text style={ui.secondaryText}>Open Meal</Text>
-                  </Pressable>
-                ) : null}
-              </View>
+              </Pressable>
+            ) : (
+              <Text style={ui.body}>Linked meal: {row.mealId ? (row.estimate?.name ?? "Meal") : "None"}</Text>
+            )}
+            <Text style={ui.body}>Linked workout: {workoutLabel(row, input.workout ?? null)}</Text>
+            <Text style={ui.meta}>
+              Classified {formatLocalDateTime(row.classifiedAt) ?? "—"} · Analyzed {formatLocalDateTime(row.aiAt) ?? "—"}
+            </Text>
+            <Text style={[ui.cardTitle, styles.section]}>Analysis</Text>
+            {analysisLines(row).map((line, index) => (
+              <Text key={`${row.id}-analysis-${index}`} style={ui.body}>
+                {line}
+              </Text>
+            ))}
+            {showNote ? <Text style={ui.body}>{note}</Text> : null}
+            <Text style={[ui.cardTitle, styles.section]}>Errors</Text>
+            <Text style={errorText ? ui.error : ui.body}>{errorText ?? "None"}</Text>
+            {latest ? (
+              <>
+                <Text style={[ui.cardTitle, styles.section]}>Reported Error</Text>
+                <Text style={ui.body}>{formatReportSummary(latest)}</Text>
+              </>
             ) : null}
+            {confirmations[row.id] ? <Text style={ui.body}>{confirmations[row.id]}</Text> : null}
+            <Pressable
+              style={ui.primary}
+              disabled={analyzingId !== null}
+              onPress={() => void analyzeRow(row)}
+              accessibilityRole="button"
+            >
+              {busy ? <ActivityIndicator color="#062214" /> : <Text style={ui.primaryText}>Analyze Now</Text>}
+            </Pressable>
+            <Pressable style={ui.secondary} onPress={() => setReportFor(row)} accessibilityRole="button">
+              <Text style={ui.secondaryText}>Report Error</Text>
+            </Pressable>
+            <Pressable style={ui.secondary} onPress={() => copyEvent(input)} accessibilityRole="button" accessibilityLabel="Copy Debug Data">
+              <Text style={ui.secondaryText}>{copiedKey === row.id ? "Copied" : "Copy Debug Data"}</Text>
+            </Pressable>
+            {row.aiState === "excluded" ? (
+              <Pressable style={ui.secondary} disabled={analyzingId !== null} onPress={() => void unexcludeRow(row)} accessibilityRole="button">
+                <Text style={ui.secondaryText}>Un-Exclude</Text>
+              </Pressable>
+            ) : (
+              <Pressable style={ui.secondary} disabled={analyzingId !== null} onPress={() => void markNotMeal(row)} accessibilityRole="button">
+                <Text style={ui.secondaryText}>Not a meal</Text>
+              </Pressable>
+            )}
           </View>
         );
       })}
+      <ReportErrorSheet
+        visible={reportFor != null}
+        onClose={() => setReportFor(null)}
+        onSubmit={async (draft) => {
+          if (!reportFor) return;
+          const db = await openFitlogrDatabase();
+          const saved = await savePhotoErrorReport(
+            db,
+            {
+              localAssetId: reportFor.id,
+              remotePhotoId: reportFor.remotePhotoId,
+              captureDate: (reportFor.captureDate || date).slice(0, 10),
+              ...draft,
+            },
+            { send: (body: PhotoErrorReportRequest) => api.send("POST", "/photos/error-reports", body) },
+          );
+          setConfirmations((prev) => ({ ...prev, [reportFor.id]: "Report saved." }));
+          setReports((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)]);
+          setReportFor(null);
+          await load();
+        }}
+      />
     </DetailScreen>
   );
 }
 
-function HealthBlock({ health }: { health: DayHealth }) {
+function eventInput(row: AuditEntry, health: DayHealth | null, reports: readonly PhotoErrorReport[]): EventDebugInput {
+  const meal = health?.meals.find((item) => item.id === row.mealId) ?? null;
+  return {
+    row,
+    mealName: meal?.name ?? row.estimate?.name ?? null,
+    workout: linkedWorkoutForEvent(row.capturedAt, health?.workouts ?? []),
+    reports: reports
+      .filter((report) => report.localAssetId === row.id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+  };
+}
+
+function dayCounts(rows: readonly AuditEntry[], health: DayHealth | null): { photos: number; meals: number; workouts: number } {
+  const photoWorkouts = rows.filter((row) => row.aiState === "workout" || row.classification === "workout").length;
+  return {
+    photos: rows.length,
+    meals: health?.meals.length ?? 0,
+    workouts: Math.max(health?.workouts.length ?? 0, photoWorkouts),
+  };
+}
+
+function HealthLines({ health }: { health: DayHealth }) {
   const bits = [
     health.steps != null ? `${Math.round(health.steps).toLocaleString()} steps` : null,
     health.activeKcal != null ? `${Math.round(health.activeKcal)} kcal burned` : null,
@@ -282,16 +373,8 @@ function HealthBlock({ health }: { health: DayHealth }) {
     health.weightKg != null ? `${health.weightKg.toFixed(1)} kg` : null,
   ].filter(Boolean);
   return (
-    <View style={ui.card}>
-      <Text style={ui.cardTitle}>Health</Text>
-      <Text style={ui.body}>{bits.length ? bits.join(" · ") : "No health totals for this day."}</Text>
-      {health.workouts.map((workout) => (
-        <Text key={workout.id} style={ui.meta}>
-          {clock(workout.startTime)} {workout.name} · {Math.round(workout.kcal)} kcal · {workout.minutes} min
-        </Text>
-      ))}
-      <Text style={[ui.cardTitle, { marginTop: 8 }]}>Meals on the Log</Text>
-      {health.meals.length === 0 ? <Text style={ui.body}>No meal on this day.</Text> : null}
+    <View>
+      {bits.length ? <Text style={ui.meta}>{bits.join(" · ")}</Text> : null}
       {health.meals.map((meal) => (
         <Pressable key={meal.id} onPress={() => router.push({ pathname: "/meal/[id]", params: { id: meal.id } })}>
           <Text style={ui.body}>
@@ -299,30 +382,43 @@ function HealthBlock({ health }: { health: DayHealth }) {
           </Text>
         </Pressable>
       ))}
+      {health.workouts.map((workout) => (
+        <Text key={workout.id} style={ui.body}>
+          {clock(workout.startTime)} {workout.name} · {Math.round(workout.kcal)} kcal · {workout.minutes} min
+        </Text>
+      ))}
+      {health.meals.length === 0 && health.workouts.length === 0 && bits.length === 0 ? (
+        <Text style={ui.body}>No meals or workouts on this day.</Text>
+      ) : null}
     </View>
   );
 }
 
-function PhotoThumb({ row, large }: { row: AuditEntry; large?: boolean }) {
-  // Rejected photos are shown from the library id only. fitlogr does not keep a copy of them.
-  const uri = row.thumbUri || (row.id.startsWith("ph://") || row.id.startsWith("file:") ? row.id : null);
-  const size = large ? 220 : 56;
-  const [failed, setFailed] = useState(false);
-  if (!uri || failed) {
-    return (
-      <View style={[styles.thumb, { width: size, height: size }]}>
-        <Text style={styles.placeholder}>Photo</Text>
-      </View>
-    );
+function workoutLabel(row: AuditEntry, workout: DayWorkout | null): string {
+  if (workout) return `${clock(workout.startTime)} ${workout.name} · ${Math.round(workout.kcal)} kcal · ${workout.minutes} min`;
+  if (row.aiState === "workout" || row.classification === "workout") return "Workout photo";
+  return "None";
+}
+
+function analysisLines(row: AuditEntry): string[] {
+  const estimate = row.estimate;
+  const workout = row.aiState === "workout" || row.classification === "workout" || estimate?.kind === "workout";
+  if (!estimate && !row.classification) return ["No analysis yet."];
+  const lines: string[] = [];
+  const name = estimate?.name?.trim();
+  const kcal = typeof estimate?.kcal === "number" ? Math.round(estimate.kcal) : null;
+  if (workout) {
+    lines.push(kcal != null ? `${name || "Workout"} · ${kcal} kcal burned` : name || "Workout");
+  } else if (name || kcal != null) {
+    lines.push([name, kcal != null ? `${kcal} kcal` : null].filter(Boolean).join(" · "));
+  } else {
+    lines.push(aiLine(row));
   }
-  return (
-    <Image
-      source={{ uri }}
-      style={{ width: size, height: size, borderRadius: 10, backgroundColor: "#222428" }}
-      contentFit="cover"
-      onError={() => setFailed(true)}
-    />
-  );
+  const macros = formatMacros(estimate);
+  if (macros && !workout) lines.push(macros);
+  if (estimate?.items?.length) lines.push(estimate.items.map((item) => `${item.name} ${Math.round(item.kcal)} kcal`).join(" · "));
+  if (estimate?.reason) lines.push(estimate.reason);
+  return lines;
 }
 
 export function aiLine(row: Pick<AuditEntry, "aiState" | "classification" | "mealId">): string {
@@ -352,12 +448,5 @@ function clock(iso: string | null): string {
 }
 
 const styles = StyleSheet.create({
-  filters: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 },
-  chip: { backgroundColor: "#222428", borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6 },
-  chipOn: { backgroundColor: "#163524" },
-  chipText: { color: colors.text, fontWeight: "700", fontSize: 13 },
-  line: { flexDirection: "row", gap: 10, alignItems: "center", marginTop: 10 },
-  inlineDetail: { marginTop: 6, marginBottom: 4 },
-  thumb: { backgroundColor: "#222428", borderRadius: 10, alignItems: "center", justifyContent: "center" },
-  placeholder: { color: colors.faint, fontSize: 11 },
+  section: { marginTop: 10 },
 });

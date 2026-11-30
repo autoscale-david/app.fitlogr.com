@@ -15,6 +15,7 @@ import {
 import { LB_PER_KG } from "../theme";
 import { addDays, atLocalTime, calendarDay, localDateISO } from "./dates";
 import { ensureDebugLogTable } from "./engine/debugLog";
+import { ensurePhotoErrorReportTable } from "./photos/errorReports";
 import { withHealedPhotoUrl, type StoredPhotoAsset } from "./photos/displayUri";
 
 let openingDatabase: Promise<SQLiteDatabase> | null = null;
@@ -243,6 +244,7 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
   }
   await db.execAsync("CREATE INDEX IF NOT EXISTS idx_local_media_capture_date ON local_media_assets(capture_date)");
   await ensureDebugLogTable(db);
+  await ensurePhotoErrorReportTable(db);
   await db.execAsync(`
     CREATE TABLE IF NOT EXISTS pass_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -693,7 +695,7 @@ export async function writeAccount(db: SQLiteDatabase, email: string, displayNam
 
 export async function enterAccountMode(db: SQLiteDatabase): Promise<void> {
   await db.execAsync(
-    "DELETE FROM meals; DELETE FROM meal_items; DELETE FROM workouts; DELETE FROM weights; DELETE FROM daily_activity; DELETE FROM health_checkpoints; DELETE FROM sync_outbox; DELETE FROM local_media_assets; DELETE FROM day_plans;",
+    "DELETE FROM meals; DELETE FROM meal_items; DELETE FROM workouts; DELETE FROM weights; DELETE FROM daily_activity; DELETE FROM health_checkpoints; DELETE FROM sync_outbox; DELETE FROM local_media_assets; DELETE FROM day_plans; DELETE FROM photo_error_reports;",
   );
   await writeSetting(db, "plan_sealed_through", "");
   await writeSetting(db, "data_mode", "account");
@@ -704,7 +706,7 @@ export async function enterAccountMode(db: SQLiteDatabase): Promise<void> {
 
 export async function enterDemoMode(db: SQLiteDatabase): Promise<void> {
   await db.execAsync(
-    "DELETE FROM meals; DELETE FROM meal_items; DELETE FROM workouts; DELETE FROM weights; DELETE FROM daily_activity; DELETE FROM health_checkpoints; DELETE FROM sync_outbox; DELETE FROM local_media_assets; DELETE FROM day_plans;",
+    "DELETE FROM meals; DELETE FROM meal_items; DELETE FROM workouts; DELETE FROM weights; DELETE FROM daily_activity; DELETE FROM health_checkpoints; DELETE FROM sync_outbox; DELETE FROM local_media_assets; DELETE FROM day_plans; DELETE FROM photo_error_reports;",
   );
   await writeSetting(db, "plan_sealed_through", "");
   await writeSetting(db, "health_synced_at", "");
