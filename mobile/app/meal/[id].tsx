@@ -20,6 +20,7 @@ import { MealPhoto } from "../../components/MealPhoto";
 import type { MealItemRecord, MealRecord } from "../../services/db";
 import { atLocalTime, formatHeading, localDateISO } from "../../services/dates";
 import { randomUuid } from "../../services/encoding";
+import { useScreenRefresh } from "../../hooks/useScreenRefresh";
 import { mealRemoveAction } from "../../services/mealActions";
 import { useStore } from "../../services/store";
 import { colors } from "../../theme";
@@ -73,6 +74,7 @@ export default function MealScreen() {
   const [activeSwipeId, setActiveSwipeId] = useState<string | null>(null);
   const dragCount = useRef(0);
   const swipeCount = useRef(0);
+  const { refreshControl } = useScreenRefresh();
 
   useEffect(() => {
     if (creating || !mealId) return;
@@ -196,6 +198,7 @@ export default function MealScreen() {
       keyboardDismissMode="on-drag"
       scrollEnabled={!draggingSlider && !swipingRow}
       automaticallyAdjustKeyboardInsets
+      refreshControl={refreshControl}
     >
       <View style={styles.header}>
         <View style={styles.headerText}>

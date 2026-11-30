@@ -3,6 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useScreenRefresh } from "../hooks/useScreenRefresh";
 import { colors } from "../theme";
 
 /** Compact Settings styles shared by the Settings tab, its detail screens, and their cards. */
@@ -36,8 +37,9 @@ export function initials(name: string | null | undefined): string {
 }
 
 /** Pushed Settings details screen: back chevron, title, and a compact scroll body. */
-export function DetailScreen({ title, children }: { title: string; children: ReactNode }) {
+export function DetailScreen({ title, children, onReload }: { title: string; children: ReactNode; onReload?: () => void | Promise<void> }) {
   const insets = useSafeAreaInsets();
+  const { refreshControl } = useScreenRefresh(onReload);
   return (
     <View style={styles.screen}>
       <View style={[styles.header, { paddingTop: insets.top + 4 }]}>
@@ -53,7 +55,12 @@ export function DetailScreen({ title, children }: { title: string; children: Rea
         </Pressable>
         <Text style={styles.title}>{title}</Text>
       </View>
-      <ScrollView contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: insets.bottom + 24 }} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: insets.bottom + 24, flexGrow: 1 }}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={refreshControl}
+      >
         {children}
       </ScrollView>
     </View>
@@ -99,6 +106,7 @@ export function SummaryRow({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
+  scroll: { flex: 1 },
   header: { paddingHorizontal: 12, paddingBottom: 4 },
   back: { flexDirection: "row", alignItems: "center", marginLeft: -6, alignSelf: "flex-start", paddingVertical: 4 },
   backText: { color: colors.text, fontSize: 15 },

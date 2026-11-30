@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { Pressable, Text } from "react-native";
-import { router, useFocusEffect } from "expo-router";
+import { router } from "expo-router";
 import { DetailScreen, ui } from "../../components/settingsUi";
 import { listAuditDays, type AuditDay } from "../../services/engine/auditQuery";
 import { getClassifier, CLASSIFIER_POLICY_VERSION } from "../../services/engine/classifier";
@@ -16,19 +16,13 @@ export default function PhotoLogScreen() {
     setDays(await listAuditDays(db));
   }, []);
 
-  useFocusEffect(
-    useCallback(() => {
-      void load();
-    }, [load]),
-  );
-
   const totals = days.reduce(
     (sum, day) => ({ photos: sum.photos + day.photos, food: sum.food + day.food, meals: sum.meals + day.meals }),
     { photos: 0, food: 0, meals: 0 },
   );
 
   return (
-    <DetailScreen title="Daily log">
+    <DetailScreen title="Daily log" onReload={load}>
       {days.length === 0 ? <Text style={ui.body}>Nothing checked yet.</Text> : null}
       {days.map((day) => (
         <Pressable key={day.date} style={ui.card} onPress={() => router.push({ pathname: "/settings/photos/[date]", params: { date: day.date } })}>

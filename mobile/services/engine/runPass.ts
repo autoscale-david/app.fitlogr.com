@@ -62,7 +62,7 @@ export function runPass(request: PassRequest): Promise<PassResult> {
   return inflight;
 }
 
-async function publishAlerts(
+export async function publishAlerts(
   db: Awaited<ReturnType<typeof openFitlogrDatabase>>,
   request: PassRequest,
   photos: PhotoPassResult,

@@ -6,6 +6,7 @@ import { caloriePlanSummary } from "@fitlogr/shared";
 import { formatSyncedAt, SessionExpiredBanner } from "../../components/AccountBanners";
 import { Segmented } from "../../components/planControls";
 import { initials, SummaryRow, ui } from "../../components/settingsUi";
+import { useScreenRefresh } from "../../hooks/useScreenRefresh";
 import { localDateISO } from "../../services/dates";
 import { describeLockScreenSummary, setLockScreenSummaryEnabled } from "../../services/lockScreenRuntime";
 import { AuthCancelled, useStore } from "../../services/store";
@@ -23,6 +24,7 @@ export default function SettingsScreen() {
   const store = useStore();
   const [draft, save] = useGoalsDraft();
   const [reconnecting, setReconnecting] = useState(false);
+  const { refreshControl } = useScreenRefresh();
 
   if (!draft) {
     return <View style={styles.screen} />;
@@ -34,8 +36,9 @@ export default function SettingsScreen() {
   return (
     <ScrollView
       style={styles.screen}
-      contentContainerStyle={{ paddingTop: insets.top + 8, paddingHorizontal: 12, paddingBottom: 24 }}
+      contentContainerStyle={{ paddingTop: insets.top + 8, paddingHorizontal: 12, paddingBottom: 24, flexGrow: 1 }}
       keyboardShouldPersistTaps="handled"
+      refreshControl={refreshControl}
     >
       <Text style={styles.title}>Settings</Text>
 
@@ -95,6 +98,7 @@ export default function SettingsScreen() {
 }
 
 function LockScreenSummaryToggle() {
+  const store = useStore();
   const [enabled, setEnabled] = useState(false);
   const [detail, setDetail] = useState("Shows today's calories on the Lock Screen.");
   useEffect(() => {
@@ -107,7 +111,7 @@ function LockScreenSummaryToggle() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [store.refreshToken]);
   return (
     <View style={ui.card}>
       <View style={styles.lockRow}>

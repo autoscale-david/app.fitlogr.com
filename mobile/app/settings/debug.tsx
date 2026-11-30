@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import { Clipboard, Pressable, Share, StyleSheet, Text, View } from "react-native";
-import { useFocusEffect } from "expo-router";
 import { DetailScreen, ui } from "../../components/settingsUi";
 import { formatLocalDateTime } from "../../services/dates";
 import {
@@ -54,12 +53,6 @@ export default function DebugLogScreen() {
     await Promise.all([loadEntries, loadPasses, loadDiag]);
   }, []);
 
-  useFocusEffect(
-    useCallback(() => {
-      void load();
-    }, [load]),
-  );
-
   useEffect(() => {
     const unsubLog = subscribeDebugLog(() => {
       void load();
@@ -95,7 +88,7 @@ export default function DebugLogScreen() {
   }
 
   return (
-    <DetailScreen title="Debug log">
+    <DetailScreen title="Debug log" onReload={load}>
       <View style={ui.card}>
         <Text style={ui.cardTitle}>Runtime & native modules</Text>
         {diag ? (

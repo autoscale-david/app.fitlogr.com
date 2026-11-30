@@ -141,7 +141,7 @@ export default function PhotoDayScreen() {
   }
 
   return (
-    <DetailScreen title={date || "Daily log"}>
+    <DetailScreen title={date || "Daily log"} onReload={load}>
       {health ? <HealthBlock health={health} /> : null}
       <Text style={[ui.cardTitle, { marginTop: 12 }]}>Photos</Text>
       <View style={styles.filters}>

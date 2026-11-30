@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useScreenRefresh } from "../hooks/useScreenRefresh";
 import { formatHeading, localDateISO } from "../services/dates";
 import { useStore } from "../services/store";
 import { colors, LB_PER_KG } from "../theme";
@@ -17,6 +18,15 @@ export default function WeightScreen() {
   const [value, setValue] = useState("");
   const [current, setCurrent] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const { refreshControl } = useScreenRefresh(async () => {
+    if (!store.ready) return;
+    const day = await store.loadDay(date);
+    if (day.weightKg == null) {
+      setCurrent(null);
+      return;
+    }
+    setCurrent((metric ? day.weightKg : day.weightKg * LB_PER_KG).toFixed(1));
+  });
 
   useEffect(() => {
     if (!store.ready) return;
@@ -43,7 +53,12 @@ export default function WeightScreen() {
   }
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top + 12 }]}>
+    <ScrollView
+      style={[styles.screen, { paddingTop: insets.top + 12 }]}
+      contentContainerStyle={{ paddingBottom: insets.bottom + 24, flexGrow: 1 }}
+      keyboardShouldPersistTaps="handled"
+      refreshControl={refreshControl}
+    >
       <View style={styles.header}>
         <View style={styles.headerText}>
           <Text style={styles.title}>Log weight</Text>
@@ -77,7 +92,7 @@ export default function WeightScreen() {
       >
         <Text style={styles.buttonText}>{saving ? "Saving…" : "Save"}</Text>
       </Pressable>
-    </View>
+    </ScrollView>
   );
 }
 

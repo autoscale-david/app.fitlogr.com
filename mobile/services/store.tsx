@@ -49,7 +49,9 @@ import {
 import { decideLabels, getClassifier } from "./engine/classifier";
 import { recordPass } from "./engine/activity";
 import { debugLog } from "./engine/debugLog";
+import { registerBackgroundPass } from "./engine/background";
 import { subscribeEngine, runPass } from "./engine/runPass";
+import { bindAutoRefresh, onAppForeground } from "./refreshRuntime";
 import { APPLE_PHOTOS_DISABLED_KEY, APPLE_PHOTOS_SYNCED_KEY, runPhotoPipeline } from "./engine/photoPass";
 import { readRuntimeDiagnostics } from "./diagnostics";
 import { queryReviewDays } from "./reviewData";
@@ -326,9 +328,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           setSessionExpired(expired);
           if (expired) setSyncError("Your session ended. Sign in again to keep syncing. Everything on this phone is kept.");
         }
-        if (!cancelled && session.refreshToken && AppState.currentState === "active") {
-          await runPass({ reason: "foreground", active: true });
-        }
+        // A quick scan starts once the database is ready. See the AppState effect below.
       })
       .catch((error: unknown) => {
         console.error("Failed to open fitlogr database", error);
@@ -352,13 +352,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       if (event.type === "alert") setCalorieNotice(event.body);
     });
+    bindAutoRefresh({
+      notifyChange: () => {
+        setRefreshToken((token) => token + 1);
+        void refreshPending(db);
+        void readGoals(db).then(setGoals);
+        void readHealthConnection(db).then(setHealth);
+        void readSetting(db, "last_synced_at").then((value) => setLastSyncedAt(value || null));
+      },
+      refreshStatus: (reason) => sync(db, reason === "pull", false),
+      onPhotoScan: (snapshot) => setPhotoScan(snapshot),
+    });
     const subscription = AppState.addEventListener("change", (state) => {
       if (state !== "active") return;
-      void runPass({ reason: "foreground", active: true });
+      void onAppForeground();
+      void registerBackgroundPass();
     });
+    if (AppState.currentState === "active") {
+      void onAppForeground();
+      void registerBackgroundPass();
+    }
     return () => {
       unsubscribe();
       subscription.remove();
+      bindAutoRefresh({ notifyChange: () => {}, refreshStatus: async () => {} });
     };
   }, [db]);
 

@@ -1,11 +1,12 @@
 import { useCallback, useState } from "react";
 import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { router, useFocusEffect } from "expo-router";
+import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getClassifier } from "../services/engine/classifier";
 import { isExpoGo } from "../services/expoGo";
 import { runPass } from "../services/engine/runPass";
 import { ensureNotificationPermission } from "../services/engine/notify";
+import { useScreenRefresh } from "../hooks/useScreenRefresh";
 import { libraryAccess, type LibraryAccess } from "../services/photos/library";
 import { AuthCancelled, useStore } from "../services/store";
 import { colors } from "../theme";
@@ -32,11 +33,7 @@ export default function SetupScreen() {
     }
   }, []);
 
-  useFocusEffect(
-    useCallback(() => {
-      void refresh();
-    }, [refresh]),
-  );
+  const { refreshControl } = useScreenRefresh(refresh);
 
   function next() {
     setNote(null);
@@ -58,7 +55,11 @@ export default function SetupScreen() {
   }
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={{ paddingTop: insets.top + 16, paddingHorizontal: 16, paddingBottom: 32 }}>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={{ paddingTop: insets.top + 16, paddingHorizontal: 16, paddingBottom: 32, flexGrow: 1 }}
+      refreshControl={refreshControl}
+    >
       <Text style={styles.kicker}>
         {step + 1} of {STEPS.length}
       </Text>

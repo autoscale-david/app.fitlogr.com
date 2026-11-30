@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -17,6 +17,7 @@ import {
 } from "@fitlogr/shared";
 import { SessionExpiredBanner } from "../../components/AccountBanners";
 import { CalorieBalanceCard, EnergyBurnCard, FoodConsumptionCard, WeightCard } from "../../components/ReviewCharts";
+import { useScreenRefresh } from "../../hooks/useScreenRefresh";
 import { localDateISO } from "../../services/dates";
 import { AuthCancelled, useStore } from "../../services/store";
 
@@ -37,6 +38,7 @@ export default function ReviewScreen() {
   const [reconnecting, setReconnecting] = useState(false);
   const storeRef = useRef(store);
   storeRef.current = store;
+  const { refreshControl } = useScreenRefresh();
 
   const range = reviewWindow(span, end > today ? today : end);
   const key = `${range.span}:${range.start}:${range.end}`;
@@ -117,7 +119,7 @@ export default function ReviewScreen() {
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={store.syncing} onRefresh={() => void store.sync(true)} tintColor={MINT} />}
+        refreshControl={refreshControl}
       >
         <SessionExpiredBanner
           visible={store.sessionExpired}

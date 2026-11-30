@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -30,6 +30,7 @@ import { WeekStrip } from "../../components/WeekStrip";
 import { addDays, formatHeading, localDateISO, startOfWeek } from "../../services/dates";
 import { firstQueryValue, selectedLogDate, shouldApplyFocusDate } from "../../services/lockScreenLink";
 import type { DayLog, WeekDayStatus } from "../../services/db";
+import { useScreenRefresh } from "../../hooks/useScreenRefresh";
 import { useStore } from "../../services/store";
 import { colors, LB_PER_KG } from "../../theme";
 
@@ -70,6 +71,7 @@ export default function LogScreen() {
   const weekStart = startOfWeek(selected);
   const storeRef = useRef(store);
   storeRef.current = store;
+  const { refreshControl } = useScreenRefresh();
 
   useEffect(() => {
     const current = storeRef.current;
@@ -154,7 +156,7 @@ export default function LogScreen() {
     <ScrollView
       style={styles.screen}
       contentContainerStyle={{ paddingTop: insets.top + 8, paddingHorizontal: 16, paddingBottom: 28 }}
-      refreshControl={<RefreshControl refreshing={store.syncing} onRefresh={() => void store.sync(true)} tintColor={colors.green} />}
+      refreshControl={refreshControl}
     >
       <View style={styles.header}>
         <Text style={styles.today} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} accessibilityRole="header">
