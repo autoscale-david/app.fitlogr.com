@@ -15,6 +15,7 @@ import {
 import { LB_PER_KG } from "../theme";
 import { addDays, atLocalTime, calendarDay, localDateISO } from "./dates";
 import { ensureDebugLogTable } from "./engine/debugLog";
+import { withHealedPhotoUrl, type StoredPhotoAsset } from "./photos/displayUri";
 
 let openingDatabase: Promise<SQLiteDatabase> | null = null;
 
@@ -598,6 +599,68 @@ export async function localMealPhoto(
     fileUri: row.uri,
     libraryId: row.local_asset_id.startsWith("ph://") ? row.local_asset_id : null,
   };
+}
+
+/** Assets that can still show a meal photo: same remote id, same meal, or the same local day. */
+export async function loadMealPhotoAssets(
+  db: SQLiteDatabase,
+  query: { photoId?: string | null; mealId?: string | null; localDate?: string | null },
+): Promise<StoredPhotoAsset[]> {
+  const photoId = query.photoId?.trim() ?? "";
+  const mealId = query.mealId?.trim() ?? "";
+  const localDate = query.localDate?.slice(0, 10) ?? "";
+  if (!photoId && !mealId && !localDate) return [];
+  return db.getAllAsync<StoredPhotoAsset>(
+    `SELECT local_asset_id as localAssetId, uri, thumb_uri as thumbUri, remote_photo_id as remotePhotoId,
+            meal_id as mealId, captured_at as capturedAt, capture_date as captureDate
+     FROM local_media_assets
+     WHERE (? <> '' AND remote_photo_id = ?)
+        OR (? <> '' AND meal_id = ?)
+        OR (? <> '' AND substr(COALESCE(capture_date, ''), 1, 10) = ?)
+     ORDER BY updated_at DESC
+     LIMIT 80`,
+    photoId,
+    photoId,
+    mealId,
+    mealId,
+    localDate,
+    localDate,
+  );
+}
+
+/** Writes a durable `meal-thumbs/...` path back onto the asset and the meal after a dead file:// is recovered. */
+export async function healMealPhotoFile(
+  db: SQLiteDatabase,
+  heal: { localAssetId: string | null; mealId: string | null; photoId: string | null; storedUri: string },
+): Promise<void> {
+  if (!heal.storedUri) return;
+  const now = new Date().toISOString();
+  if (heal.localAssetId) {
+    await db.runAsync(
+      `UPDATE local_media_assets
+       SET thumb_uri = ?,
+           uri = CASE
+             WHEN uri IS NULL OR uri = '' OR uri LIKE '%/Library/Caches/%' OR uri LIKE '%/tmp/%' OR uri LIKE '%/Documents/%'
+             THEN ?
+             ELSE uri
+           END,
+           updated_at = ?
+       WHERE local_asset_id = ?`,
+      heal.storedUri,
+      heal.storedUri,
+      now,
+      heal.localAssetId,
+    );
+  }
+  if (!heal.mealId || !heal.photoId) return;
+  const meal = await readMeal(db, heal.mealId);
+  if (!meal) return;
+  const ids = meal.photoIds?.length ? meal.photoIds : meal.photoId ? [meal.photoId] : [];
+  const urls = withHealedPhotoUrl(ids, meal.photoUrls ?? [], heal.photoId, heal.storedUri);
+  const previous = JSON.stringify(meal.photoUrls ?? []);
+  const next = JSON.stringify(urls);
+  if (previous === next) return;
+  await db.runAsync("UPDATE meals SET photo_urls_json = ? WHERE id = ?", next, heal.mealId);
 }
 
 export async function readSetting(db: SQLiteDatabase, key: string): Promise<string | null> {

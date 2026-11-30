@@ -1,135 +1,138 @@
-import { useEffect, useState } from "react";
-import { ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { memo, useEffect, useRef, useState } from "react";
+import { Platform, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
-import type { PhotoUrlResponse } from "@fitlogr/shared";
-import { OfflineError, api } from "../services/api";
-import { useStore } from "../services/store";
 import { colors } from "../theme";
+import {
+  forgetResolvedUri,
+  mealPhotoCacheKey,
+  samePhotoUrls,
+  stablePhotoUrls,
+  synchronousMealPhotoUri,
+  type DisplayPhoto,
+  type PhotoQuery,
+} from "../services/photos/displayUri";
+import { currentDocumentDirectory, resolveMealPhotoForView, storedFileExists } from "../services/photos/resolveDisplay";
 
-const cache = new Map<string, { url: string; expiresAt: number }>();
-
-/**
- * Shows a meal photo from this phone first (the compressed file, then the library asset).
- * A remote URL is only the last fallback, for meals saved by an older build.
- */
-export function MealPhoto({
-  photoId,
-  size = 74,
-  height,
-  radius = 16,
-  detailed = false,
-}: {
+interface MealPhotoProps {
   photoId?: string | null;
+  photoUrls?: readonly string[] | null;
+  mealId?: string | null;
+  localDate?: string | null;
+  eatenAt?: string | null;
   size?: number;
   height?: number;
   radius?: number;
   detailed?: boolean;
-}) {
-  const lookup = useStore().localMealPhoto;
-  const [url, setUrl] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [phoneCopy, setPhoneCopy] = useState(false);
+}
 
-  useEffect(() => {
-    if (!photoId) return;
-    let cancelled = false;
-    setUrl(null);
+function framePhoto(query: PhotoQuery): DisplayPhoto | null {
+  return synchronousMealPhotoUri({
+    ...query,
+    documentDirectory: currentDocumentDirectory(),
+    exists: storedFileExists,
+  });
+}
+
+function urlsFor(ids: readonly string[], urls: readonly string[] | null | undefined, photoId: string): string[] {
+  const index = ids.indexOf(photoId);
+  const url = index >= 0 ? urls?.[index] : undefined;
+  return url ? [url] : [];
+}
+
+function useStablePhotoUrls(urls: readonly string[] | null | undefined): readonly string[] {
+  const ref = useRef<readonly string[]>(urls ?? []);
+  const stable = stablePhotoUrls(ref.current, urls);
+  ref.current = stable;
+  return stable;
+}
+
+function MealPhotoView({
+  photoId,
+  photoUrls,
+  mealId,
+  localDate,
+  eatenAt,
+  size = 74,
+  height,
+  radius = 16,
+  detailed = false,
+}: MealPhotoProps) {
+  const urls = useStablePhotoUrls(photoUrls);
+  const key = mealPhotoCacheKey({ photoId, mealId });
+  const urlKey = urls.join("\0");
+  const [shown, setShown] = useState(() => ({ key, photo: framePhoto({ photoId, mealId, photoUrls: urls }) }));
+  const [failed, setFailed] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const didFallback = useRef(false);
+
+  if (shown.key !== key) {
+    didFallback.current = false;
     setFailed(false);
     setNote(null);
-    setPhoneCopy(false);
+    setShown({ key, photo: framePhoto({ photoId, mealId, photoUrls: urls }) });
+  }
 
-    async function showRemote(id: string) {
-      const cached = cache.get(id);
-      if (cached && cached.expiresAt > Date.now()) {
-        if (!cancelled) {
-          setPhoneCopy(false);
-          setUrl(cached.url);
-          setFailed(false);
-          setNote(null);
-        }
-        return;
-      }
-      try {
-        const body = await api.send<PhotoUrlResponse>("GET", `/photos/${id}/url`);
-        if (cancelled) return;
-        if (body.status === "ok" && body.url) {
-          const expiresAt = body.expires_at ? Date.parse(body.expires_at) : Date.now() + 20 * 60 * 1000;
-          cache.set(id, { url: body.url, expiresAt });
-          setPhoneCopy(false);
-          setUrl(body.url);
-          setFailed(false);
-          setNote(null);
-          return;
-        }
-        setUrl(null);
-        setFailed(true);
-        setNote("Photo unavailable");
-      } catch (error) {
-        if (cancelled) return;
-        setUrl(null);
-        setFailed(true);
-        setNote(error instanceof OfflineError ? "Photo unavailable offline" : "Photo unavailable");
-      }
+  useEffect(() => {
+    const query: PhotoQuery = { photoId, mealId, localDate, eatenAt, photoUrls: urls };
+    const ready = framePhoto(query);
+    if (ready) {
+      setFailed(false);
+      setNote(null);
+      setShown((current) => (current.key === key && current.photo?.uri === ready.uri ? current : { key, photo: ready }));
+      return;
     }
-
-    lookup(photoId).then((local) => {
+    let cancelled = false;
+    void resolveMealPhotoForView(query).then((result) => {
       if (cancelled) return;
-      const onPhone = local?.thumbUri ?? local?.fileUri ?? local?.libraryId ?? null;
-      if (onPhone) {
-        setPhoneCopy(true);
-        setUrl(onPhone);
+      if (result.photo) {
+        setFailed(false);
+        setNote(null);
+        setShown({ key, photo: result.photo });
         return;
       }
-      void showRemote(photoId);
+      setShown({ key, photo: null });
+      setFailed(true);
+      setNote(result.note ?? "Photo unavailable");
     });
-
     return () => {
       cancelled = true;
     };
-  }, [photoId, lookup]);
+  }, [key, urlKey, localDate, eatenAt, photoId, mealId, urls]);
 
+  function onImageError() {
+    const uri = shown.photo?.uri;
+    if (!uri || didFallback.current) {
+      setFailed(true);
+      setNote((current) => current ?? "Photo unavailable");
+      return;
+    }
+    didFallback.current = true;
+    forgetResolvedUri(key);
+    void resolveMealPhotoForView({ photoId, mealId, localDate, eatenAt, photoUrls: urls, reject: [uri] }).then((result) => {
+      if (result.photo && result.photo.uri !== uri) {
+        setFailed(false);
+        setNote(null);
+        setShown({ key, photo: result.photo });
+        return;
+      }
+      setFailed(true);
+      setNote(result.note ?? "Photo unavailable");
+    });
+  }
+
+  const photo = shown.key === key ? shown.photo : null;
   return (
     <View>
       <View style={[styles.frame, { width: size, height: height ?? size, borderRadius: radius }]}>
-        {url && !failed ? (
+        {photo && !failed ? (
           <Image
-            source={{ uri: url }}
+            source={photo.headers ? { uri: photo.uri, headers: photo.headers } : { uri: photo.uri }}
             style={styles.image}
             contentFit="cover"
-            onError={() => {
-              if (phoneCopy && photoId) {
-                setPhoneCopy(false);
-                setUrl(null);
-                const cached = cache.get(photoId);
-                if (cached && cached.expiresAt > Date.now()) {
-                  setUrl(cached.url);
-                  return;
-                }
-                api
-                  .send<PhotoUrlResponse>("GET", `/photos/${photoId}/url`)
-                  .then((body) => {
-                    if (body.status === "ok" && body.url) {
-                      const expiresAt = body.expires_at ? Date.parse(body.expires_at) : Date.now() + 20 * 60 * 1000;
-                      cache.set(photoId, { url: body.url, expiresAt });
-                      setUrl(body.url);
-                      setFailed(false);
-                      setNote(null);
-                      return;
-                    }
-                    setFailed(true);
-                    setNote("Photo unavailable");
-                  })
-                  .catch((error: unknown) => {
-                    setFailed(true);
-                    setNote(error instanceof OfflineError ? "Photo unavailable offline" : "Photo unavailable");
-                  });
-                return;
-              }
-              setFailed(true);
-              setNote((current) => current ?? "Photo unavailable");
-            }}
+            transition={0}
+            {...(Platform.OS === "android" ? { fadeDuration: 0 } : {})}
+            onError={onImageError}
           />
         ) : (
           <Ionicons name="image-outline" size={Math.round(size * 0.38)} color={colors.faint} />
@@ -140,20 +143,67 @@ export function MealPhoto({
   );
 }
 
+function sameMealPhoto(left: MealPhotoProps, right: MealPhotoProps): boolean {
+  return (
+    left.photoId === right.photoId &&
+    left.mealId === right.mealId &&
+    left.localDate === right.localDate &&
+    left.eatenAt === right.eatenAt &&
+    left.size === right.size &&
+    left.height === right.height &&
+    left.radius === right.radius &&
+    left.detailed === right.detailed &&
+    samePhotoUrls(left.photoUrls, right.photoUrls)
+  );
+}
+
+/**
+ * Meal photo for the log and the meal screen.
+ * The URI is taken from the in-memory cache on the first render. A dead file falls through once
+ * to the photo library, then to the server.
+ */
+export const MealPhoto = memo(MealPhotoView, sameMealPhoto);
+
 /** Log thumbnail with a light card edge behind it when the meal has more than one photo. */
-export function MealPhotoStack({ photoId, count }: { photoId: string; count: number }) {
+export function MealPhotoStack({
+  photoId,
+  count,
+  photoUrls,
+  mealId,
+  localDate,
+  eatenAt,
+}: {
+  photoId: string;
+  count: number;
+  photoUrls?: readonly string[] | null;
+  mealId?: string | null;
+  localDate?: string | null;
+  eatenAt?: string | null;
+}) {
   const stacked = count > 1;
   return (
     <View style={[styles.stack, stacked && styles.stackRoom]}>
       {stacked ? <View style={[styles.layer, styles.layerBack]} /> : null}
       {stacked ? <View style={[styles.layer, styles.layerMid]} /> : null}
-      <MealPhoto photoId={photoId} />
+      <MealPhoto photoId={photoId} photoUrls={photoUrls} mealId={mealId} localDate={localDate} eatenAt={eatenAt} />
     </View>
   );
 }
 
 /** Swipe left and right through every photo on one meal. A single photo does not use this. */
-export function MealPhotoGallery({ photoIds }: { photoIds: readonly string[] }) {
+export function MealPhotoGallery({
+  photoIds,
+  photoUrls,
+  mealId,
+  localDate,
+  eatenAt,
+}: {
+  photoIds: readonly string[];
+  photoUrls?: readonly string[] | null;
+  mealId?: string | null;
+  localDate?: string | null;
+  eatenAt?: string | null;
+}) {
   const { width: windowWidth } = useWindowDimensions();
   const pageWidth = Math.max(240, windowWidth - 32);
   const [page, setPage] = useState(0);
@@ -171,7 +221,16 @@ export function MealPhotoGallery({ photoIds }: { photoIds: readonly string[] }) 
       >
         {photoIds.map((id) => (
           <View key={id} style={{ width: pageWidth }}>
-            <MealPhoto photoId={id} size={pageWidth} height={240} radius={18} />
+            <MealPhoto
+              photoId={id}
+              photoUrls={urlsFor(photoIds, photoUrls, id)}
+              mealId={mealId}
+              localDate={localDate}
+              eatenAt={eatenAt}
+              size={pageWidth}
+              height={240}
+              radius={18}
+            />
           </View>
         ))}
       </ScrollView>

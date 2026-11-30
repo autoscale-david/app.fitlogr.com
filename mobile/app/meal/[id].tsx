@@ -21,6 +21,7 @@ import type { MealItemRecord, MealRecord } from "../../services/db";
 import { atLocalTime, formatHeading, localDateISO } from "../../services/dates";
 import { randomUuid } from "../../services/encoding";
 import { useScreenRefresh } from "../../hooks/useScreenRefresh";
+import { primeMealPhotos } from "../../services/photos/resolveDisplay";
 import { mealRemoveAction } from "../../services/mealActions";
 import { useStore } from "../../services/store";
 import { colors } from "../../theme";
@@ -65,6 +66,7 @@ export default function MealScreen() {
   const [openIds, setOpenIds] = useState<Record<string, boolean>>({});
   const [photoId, setPhotoId] = useState<string | null>(null);
   const [photoIds, setPhotoIds] = useState<string[]>([]);
+  const [photoUrls, setPhotoUrls] = useState<string[]>([]);
   const [aiMeal, setAiMeal] = useState(false);
   const [pendingCreate, setPendingCreate] = useState(creating);
   const [ready, setReady] = useState(creating);
@@ -80,12 +82,15 @@ export default function MealScreen() {
   useEffect(() => {
     if (creating || !mealId) return;
     let cancelled = false;
-    void store.readMeal(mealId).then((meal) => {
+    void store.readMeal(mealId).then(async (meal) => {
       if (cancelled || !meal) return;
+      await primeMealPhotos([meal]).catch(() => undefined);
+      if (cancelled) return;
       setName(meal.name);
       setItems(draftsForMeal(meal, mealId));
       setPhotoId(meal.photoId ?? null);
       setPhotoIds(meal.photoIds?.length ? meal.photoIds : meal.photoId ? [meal.photoId] : []);
+      setPhotoUrls(meal.photoUrls ?? []);
       setAiMeal(meal.badge === "ai");
       setPendingCreate(meal.pendingCreate);
       setLocalDate(meal.localDate);
@@ -221,9 +226,13 @@ export default function MealScreen() {
       </View>
       {!ready ? null : (
         <>
-          {galleryIds.length > 1 ? <MealPhotoGallery photoIds={galleryIds} /> : null}
+          {galleryIds.length > 1 ? (
+            <MealPhotoGallery photoIds={galleryIds} photoUrls={photoUrls} mealId={mealId} localDate={localDate} eatenAt={eatenAt} />
+          ) : null}
           <View style={styles.summary}>
-            {galleryIds.length === 1 && photoId ? <MealPhoto photoId={photoId} size={84} radius={18} /> : null}
+            {galleryIds.length === 1 && photoId ? (
+              <MealPhoto photoId={photoId} photoUrls={photoUrls} mealId={mealId} localDate={localDate} eatenAt={eatenAt} size={84} radius={18} />
+            ) : null}
             <View style={styles.summaryBody}>
               <TextInput
                 value={name}

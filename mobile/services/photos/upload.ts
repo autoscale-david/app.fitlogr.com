@@ -1,5 +1,5 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import { File } from "expo-file-system";
+import { File, Paths } from "expo-file-system";
 import {
   AI_PHOTO_CONSENT_VERSION,
   PHOTO_LIMITS,
@@ -20,6 +20,8 @@ import { findLoggedMealContext, type LoggedMealPhoto } from "./group";
 import { errorText } from "./multipart";
 import { deviceTimeZone, localDateISO } from "../dates";
 import { readMeal, readSetting, writeServerMeal, writeSetting, type MealItemRecord } from "../db";
+import { persistDisplayUri } from "../engine/thumbs";
+import { isDurablePhotoUri, resolveStoredPhotoUri } from "./displayUri";
 import type { PreparedMealImage } from "./prepare";
 
 export type ImportKind = "meal" | "not_meal" | "duplicate" | "skipped" | "offline" | "rate_limited" | "consent" | "error";
@@ -231,6 +233,7 @@ export async function importPreparedPhoto(
     // Bytes, not a `{ uri }` form part. Expo's fetch rejects that part before the request leaves the phone
     // and the failure used to be reported as "offline" even on a working connection.
     const analyzed = await api.uploadJpeg<AnalyzePhotoResponse>("/photos/analyze", metadata, image.bytes);
+    const storedImage = analyzed.meal ? await durablePrepared(image, analyzed.meal.id, assetId) : image;
     if (analyzed.meal) {
       await writeServerMeal(db, {
         id: analyzed.meal.id,
@@ -244,7 +247,7 @@ export async function importPreparedPhoto(
         badge: analyzed.meal.is_user_edited ? "edited" : "ai",
         photoId: analyzed.photo.id,
         photoIds: mealPhotoIds(analyzed.meal),
-        photoUrls: [image.uri],
+        photoUrls: [storedImage.uri],
         mealType: analyzed.meal.meal_type,
         timezone: analyzed.meal.timezone,
         isUserEdited: analyzed.meal.is_user_edited,
@@ -261,7 +264,7 @@ export async function importPreparedPhoto(
           : analyzed.classification ?? "ignore";
     await remember(db, {
       assetId,
-      image,
+      image: storedImage,
       capturedAt: input.capturedAt,
       localDate: input.localDate,
       status: storedStatus,
@@ -373,6 +376,19 @@ export function capturedToday(date = new Date()): { capturedAt: string; localDat
   return { capturedAt: date.toISOString(), localDate: localDateISO(date) };
 }
 
+async function durablePrepared(image: PreparedMealImage, mealId: string, assetId: string): Promise<PreparedMealImage> {
+  const stored = await persistDisplayUri(image.uri, mealId, assetId);
+  return stored === image.uri ? image : { ...image, uri: stored };
+}
+
+function readablePhotoUri(uri: string): string {
+  try {
+    return resolveStoredPhotoUri(uri, Paths.document.uri || null) ?? uri;
+  } catch {
+    return uri;
+  }
+}
+
 async function remember(
   db: SQLiteDatabase,
   input: {
@@ -390,14 +406,23 @@ async function remember(
   },
 ): Promise<void> {
   const now = new Date().toISOString();
+  let storedUri = input.image.uri;
+  if (input.mealId && storedUri && !isDurablePhotoUri(storedUri)) {
+    storedUri = await persistDisplayUri(storedUri, input.mealId, input.assetId);
+  }
+  const thumb = isDurablePhotoUri(storedUri) ? storedUri : null;
   await db.runAsync(
     `INSERT INTO local_media_assets (
        local_asset_id, uri, content_sha256, perceptual_hash, captured_at, capture_date, scan_status,
        remote_photo_id, meal_id, ai_classification, ai_confidence, ai_estimate_json, ai_at,
-       google_pending, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+       thumb_uri, google_pending, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
      ON CONFLICT(local_asset_id) DO UPDATE SET
-       uri = excluded.uri,
+       uri = CASE
+         WHEN excluded.uri LIKE 'meal-thumbs/%' OR instr(excluded.uri, '/meal-thumbs/') > 0 THEN excluded.uri
+         WHEN local_media_assets.uri LIKE 'meal-thumbs/%' OR instr(COALESCE(local_media_assets.uri, ''), '/meal-thumbs/') > 0 THEN local_media_assets.uri
+         ELSE excluded.uri
+       END,
        content_sha256 = excluded.content_sha256,
        perceptual_hash = COALESCE(excluded.perceptual_hash, local_media_assets.perceptual_hash),
        captured_at = COALESCE(excluded.captured_at, local_media_assets.captured_at),
@@ -409,10 +434,11 @@ async function remember(
        ai_confidence = COALESCE(excluded.ai_confidence, local_media_assets.ai_confidence),
        ai_estimate_json = COALESCE(excluded.ai_estimate_json, local_media_assets.ai_estimate_json),
        ai_at = COALESCE(excluded.ai_at, local_media_assets.ai_at),
+       thumb_uri = COALESCE(excluded.thumb_uri, local_media_assets.thumb_uri),
        google_pending = 0,
        updated_at = excluded.updated_at`,
     input.assetId,
-    input.image.uri,
+    storedUri,
     input.image.sha256,
     input.image.dhash,
     input.capturedAt,
@@ -424,6 +450,7 @@ async function remember(
     input.confidence ?? null,
     input.estimate ? JSON.stringify(input.estimate) : null,
     input.aiAt ?? null,
+    thumb,
     now,
   );
 }
@@ -658,7 +685,7 @@ async function loadContextImages(photos: readonly LoggedMealPhoto[]): Promise<Gr
     let sourceUri: string | null = null;
     for (const candidate of sources) {
       try {
-        const read = await new File(candidate).bytes();
+        const read = await new File(readablePhotoUri(candidate)).bytes();
         if (read.byteLength === 0) continue;
         bytes = read;
         sourceUri = candidate;
@@ -682,14 +709,22 @@ async function loadContextImages(photos: readonly LoggedMealPhoto[]): Promise<Gr
 }
 
 async function persistGroupedMeals(db: SQLiteDatabase, analyzed: AnalyzePhotoResponse, photos: readonly GroupPhotoInput[]): Promise<void> {
+  const durablePhotos = await Promise.all(
+    photos.map(async (photo, index) => {
+      const assigned = assignmentFor(analyzed, index, photo);
+      if (!assigned.mealId || isDurablePhotoUri(photo.image.uri)) return photo;
+      const stored = await persistDisplayUri(photo.image.uri, assigned.mealId, photo.assetId);
+      return stored === photo.image.uri ? photo : { ...photo, image: { ...photo.image, uri: stored } };
+    }),
+  );
   const meals = analyzed.meals?.length ? analyzed.meals : analyzed.meal ? [analyzed.meal] : [];
   const seen = new Set<string>();
   for (const meal of meals) {
     if (seen.has(meal.id)) continue;
     seen.add(meal.id);
-    await saveGroupedMeal(db, meal, photos, analyzed);
+    await saveGroupedMeal(db, meal, durablePhotos, analyzed);
   }
-  for (const photo of photos) {
+  for (const photo of durablePhotos) {
     if (photo.role !== "new") continue;
     const index = photos.findIndex((item) => item.assetId === photo.assetId && item.role === "new");
     const assigned = assignmentFor(analyzed, index, photo);

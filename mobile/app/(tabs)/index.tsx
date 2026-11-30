@@ -28,6 +28,7 @@ import { MacroBars } from "../../components/MacroBars";
 import { initials } from "../../components/settingsUi";
 import { WeekStrip } from "../../components/WeekStrip";
 import { addDays, formatHeading, localDateISO, startOfWeek } from "../../services/dates";
+import { primeMealPhotos } from "../../services/photos/resolveDisplay";
 import { firstQueryValue, selectedLogDate, shouldApplyFocusDate } from "../../services/lockScreenLink";
 import type { DayLog, WeekDayStatus } from "../../services/db";
 import { useScreenRefresh } from "../../hooks/useScreenRefresh";
@@ -78,7 +79,9 @@ export default function LogScreen() {
     if (!current.ready) return;
     let cancelled = false;
     // Do not start a library scan here. That scan bumps refresh and cancels this read before the picked meal can paint.
-    Promise.all([current.loadDay(selected), current.loadWeek(weekStart, addDays(weekStart, 6))]).then(([nextDay, nextWeek]) => {
+    Promise.all([current.loadDay(selected), current.loadWeek(weekStart, addDays(weekStart, 6))]).then(async ([nextDay, nextWeek]) => {
+      if (cancelled) return;
+      await primeMealPhotos(nextDay.meals).catch(() => undefined);
       if (!cancelled) {
         setDay(nextDay);
         setWeek(nextWeek);

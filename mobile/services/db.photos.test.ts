@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { SQLiteDatabase } from "expo-sqlite";
-import { markMealPhotosExcluded, migrate, readMeal, writeServerMeal } from "./db";
+import { healMealPhotoFile, loadMealPhotoAssets, markMealPhotosExcluded, migrate, readMeal, writeServerMeal } from "./db";
 
 function database(): SQLiteDatabase {
   const raw = new DatabaseSync(":memory:");
@@ -93,5 +93,53 @@ describe("multi-photo meals in sqlite", () => {
       { local_asset_id: "asset-eye", scan_status: "excluded", meal_id: null },
       { local_asset_id: "asset-top", scan_status: "excluded", meal_id: null },
     ]);
+  });
+
+  it("finds a library asset by meal or capture time and heals a dead cache path", async () => {
+    const db = database();
+    await migrate(db);
+    await writeServerMeal(db, {
+      id: "meal-soup",
+      localDate: "2026-11-29",
+      name: "Spicy Fish Soup",
+      eatenAt: "2026-11-29T18:54:00.000Z",
+      caloriesKcal: 1150,
+      proteinG: 40,
+      carbsG: 90,
+      fatG: 30,
+      badge: "ai",
+      photoId: "photo-soup",
+      photoIds: ["photo-soup"],
+      photoUrls: ["file:///var/mobile/Containers/Data/Application/OLD/Library/Caches/ImageManipulator/soup.jpg"],
+    });
+    await db.runAsync(
+      `INSERT INTO local_media_assets (
+         local_asset_id, uri, scan_status, remote_photo_id, meal_id, captured_at, capture_date, updated_at
+       ) VALUES (?, ?, 'meal', NULL, ?, ?, '2026-11-29', ?)`,
+      "ph://soup",
+      "file:///var/mobile/Containers/Data/Application/OLD/Library/Caches/ImageManipulator/soup.jpg",
+      "meal-soup",
+      "2026-11-29T18:54:00.000Z",
+      "2026-11-29T18:55:00.000Z",
+    );
+    await db.runAsync(
+      `INSERT INTO local_media_assets (local_asset_id, uri, scan_status, capture_date, captured_at, updated_at)
+       VALUES ('ph://later', 'file://later.jpg', 'meal', '2026-11-29', '2026-11-29T23:30:00.000Z', '2026-11-29T23:30:00.000Z')`,
+    );
+    const found = await loadMealPhotoAssets(db, { photoId: "photo-missing", mealId: "meal-soup", localDate: "2026-11-29" });
+    expect(found.map((row) => row.localAssetId).sort()).toEqual(["ph://later", "ph://soup"]);
+    await healMealPhotoFile(db, {
+      localAssetId: "ph://soup",
+      mealId: "meal-soup",
+      photoId: "photo-soup",
+      storedUri: "meal-thumbs/meal-soup.jpg",
+    });
+    const meal = await readMeal(db, "meal-soup");
+    expect(meal?.photoUrls).toEqual(["meal-thumbs/meal-soup.jpg"]);
+    const healed = await db.getFirstAsync<{ thumb_uri: string; uri: string }>(
+      "SELECT thumb_uri, uri FROM local_media_assets WHERE local_asset_id = ?",
+      "ph://soup",
+    );
+    expect(healed).toEqual({ thumb_uri: "meal-thumbs/meal-soup.jpg", uri: "meal-thumbs/meal-soup.jpg" });
   });
 });

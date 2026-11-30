@@ -12,7 +12,14 @@ export function MealCard({ meal }: { meal: MealRecord }) {
   return (
     <View style={styles.card}>
       {primaryPhotoId ? (
-        <MealPhotoStack photoId={primaryPhotoId} count={mealPhotoCount(meal)} />
+        <MealPhotoStack
+          photoId={primaryPhotoId}
+          count={mealPhotoCount(meal)}
+          photoUrls={urlsForPhoto(meal, primaryPhotoId)}
+          mealId={meal.id}
+          localDate={meal.localDate}
+          eatenAt={meal.eatenAt}
+        />
       ) : (
         <View style={[styles.thumb, { backgroundColor: tint }]}>
           <Ionicons name={icon} size={28} color="#F7F3EA" />
@@ -71,6 +78,15 @@ function mealPhotoCount(meal: MealRecord): number {
   const ids = (meal.photoIds ?? []).filter((id) => id.length > 0);
   if (ids.length > 0) return ids.length;
   return meal.photoId ? 1 : 0;
+}
+
+function urlsForPhoto(meal: MealRecord, photoId: string): string[] {
+  const ids = (meal.photoIds ?? []).filter((id) => id.length > 0);
+  const urls = meal.photoUrls ?? [];
+  const index = ids.indexOf(photoId);
+  if (index >= 0 && urls[index]) return [urls[index]];
+  if (ids.length <= 1 && urls[0]) return [urls[0]];
+  return [];
 }
 
 const styles = StyleSheet.create({
