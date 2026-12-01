@@ -28,6 +28,7 @@ import { MacroBars } from "../../components/MacroBars";
 import { initials } from "../../components/settingsUi";
 import { WeekStrip } from "../../components/WeekStrip";
 import { addDays, formatHeading, localDateISO, startOfWeek } from "../../services/dates";
+import { LOG_PHOTO_PRIME_BUDGET_MS, finishWithin, logPullScrollProps, reloadLogSelection } from "../../services/logRefresh";
 import { primeMealPhotos } from "../../services/photos/resolveDisplay";
 import { firstQueryValue, selectedLogDate, shouldApplyFocusDate } from "../../services/lockScreenLink";
 import type { DayLog, WeekDayStatus } from "../../services/db";
@@ -72,25 +73,30 @@ export default function LogScreen() {
   const weekStart = startOfWeek(selected);
   const storeRef = useRef(store);
   storeRef.current = store;
-  const { refreshControl } = useScreenRefresh();
-
-  useEffect(() => {
+  const request = useRef(0);
+  const pullScroll = logPullScrollProps();
+  // Do not start a library scan here. That scan bumps refresh and cancels this read before the picked meal can paint.
+  const loadVisible = useCallback(async (date: string) => {
     const current = storeRef.current;
     if (!current.ready) return;
-    let cancelled = false;
-    // Do not start a library scan here. That scan bumps refresh and cancels this read before the picked meal can paint.
-    Promise.all([current.loadDay(selected), current.loadWeek(weekStart, addDays(weekStart, 6))]).then(async ([nextDay, nextWeek]) => {
-      if (cancelled) return;
-      await primeMealPhotos(nextDay.meals).catch(() => undefined);
-      if (!cancelled) {
-        setDay(nextDay);
-        setWeek(nextWeek);
-      }
+    const generation = ++request.current;
+    const loaded = await reloadLogSelection(date, {
+      loadDay: (localDate) => current.loadDay(localDate),
+      loadWeek: (from, to) => current.loadWeek(from, to),
     });
+    if (generation !== request.current) return;
+    await finishWithin(primeMealPhotos(loaded.day.meals).catch(() => undefined), LOG_PHOTO_PRIME_BUDGET_MS);
+    if (generation !== request.current) return;
+    setDay(loaded.day);
+    setWeek(loaded.week);
+  }, []);
+  useEffect(() => {
+    void loadVisible(selected).catch(() => undefined);
     return () => {
-      cancelled = true;
+      request.current += 1;
     };
-  }, [selected, weekStart, store.ready, store.refreshToken]);
+  }, [selected, store.ready, store.refreshToken, loadVisible]);
+  const { refreshControl } = useScreenRefresh(() => loadVisible(selected));
 
   const plan = store.goals?.plan ?? null;
   useFocusEffect(
@@ -156,11 +162,15 @@ export default function LogScreen() {
   ].sort((a, b) => a.at.localeCompare(b.at));
 
   return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={{ paddingTop: insets.top + 8, paddingHorizontal: 16, paddingBottom: 28 }}
-      refreshControl={refreshControl}
-    >
+    <View style={styles.screen} collapsable={false}>
+      <ScrollView
+        style={styles.fill}
+        contentContainerStyle={{ paddingTop: insets.top + 8, paddingHorizontal: 16, paddingBottom: 28 }}
+        alwaysBounceVertical={pullScroll.alwaysBounceVertical}
+        bounces={pullScroll.bounces}
+        overScrollMode={pullScroll.overScrollMode}
+        refreshControl={refreshControl}
+      >
       <View style={styles.header}>
         <Text style={styles.today} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} accessibilityRole="header">
           {formatHeading(selected, today)}
@@ -345,12 +355,14 @@ export default function LogScreen() {
           }}
         />
       ) : null}
-    </ScrollView>
+      </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
+  fill: { flex: 1 },
   header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   today: { color: colors.text, fontSize: 34, fontWeight: "800", letterSpacing: -0.6, flexShrink: 1 },
   subHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 4 },

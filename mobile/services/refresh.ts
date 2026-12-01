@@ -179,3 +179,18 @@ export function createRefreshCoordinator(deps: RefreshDeps): RefreshCoordinator 
     pull: () => withTimeout(begin("pull", true), PULL_REFRESH_TIMEOUT_MS, deps.schedule),
   };
 }
+
+/**
+ * Pull-to-refresh sequence shared by every screen.
+ * The rescan (photos, Apple Health, server sync) finishes before `reload`,
+ * so a screen can paint what that pass just wrote. Failures still reload.
+ */
+export async function performPullRefresh(deps: {
+  notifyChange: () => void;
+  pull: () => Promise<unknown>;
+  reload?: () => void | Promise<void>;
+}): Promise<void> {
+  deps.notifyChange();
+  await Promise.allSettled([deps.pull()]);
+  await Promise.allSettled([Promise.resolve(deps.reload?.())]);
+}

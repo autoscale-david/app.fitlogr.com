@@ -1,6 +1,7 @@
 import { createElement, useCallback, useEffect, useRef, useState } from "react";
 import { RefreshControl } from "react-native";
 import { useFocusEffect } from "expo-router";
+import { performPullRefresh } from "../services/refresh";
 import { onPullRefresh, onScreenFocus } from "../services/refreshRuntime";
 import { useStore } from "../services/store";
 
@@ -33,14 +34,13 @@ export function useScreenRefresh(reload?: () => void | Promise<void>) {
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
-    void (async () => {
-      try {
-        storeRef.current.notifyChange();
-        await Promise.allSettled([Promise.resolve(reloadRef.current?.()), onPullRefresh()]);
-      } finally {
-        if (mounted.current) setRefreshing(false);
-      }
-    })();
+    void performPullRefresh({
+      notifyChange: () => storeRef.current.notifyChange(),
+      pull: () => onPullRefresh(),
+      reload: () => reloadRef.current?.(),
+    }).finally(() => {
+      if (mounted.current) setRefreshing(false);
+    });
   }, []);
 
   const refreshControl = createElement(RefreshControl, {
