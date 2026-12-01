@@ -5,6 +5,9 @@ import {
   AuthStartRequestSchema,
   DailyInsightSchema,
   MealWriteSchema,
+  DebugCaseCreateSchema,
+  DebugCaseCreatedSchema,
+  DebugCasePhotoUploadSchema,
   PhotoErrorReportRequestSchema,
   SettingsUpdateSchema,
   SyncChangesResponseSchema,
@@ -126,5 +129,32 @@ describe("stage 5 review schemas", () => {
       capture_date: "2026-11-29",
       expected_category: "snack",
     }).success).toBe(false);
+  });
+
+  it("accepts a debug case and a single JPEG photo, and rejects a bad scope", () => {
+    expect(DebugCaseCreateSchema.safeParse({
+      local_date: "2026-11-29",
+      scope: "day",
+      payload: { kind: "fitlogr.debug.day" },
+    }).success).toBe(true);
+    expect(DebugCaseCreateSchema.safeParse({
+      local_date: "2026-11-29",
+      scope: "snack",
+      payload: {},
+    }).success).toBe(false);
+    const jpeg = Buffer.from(Uint8Array.of(0xff, 0xd8, 0xff, 0xd9)).toString("base64");
+    expect(DebugCasePhotoUploadSchema.safeParse({
+      asset_id: "ph://ABC/L0/001",
+      photo_id: null,
+      filename: "lunch.jpg",
+      sort_order: 0,
+      metadata: { status: "pending" },
+      image_base64: jpeg,
+    }).success).toBe(true);
+    expect(DebugCaseCreatedSchema.safeParse({
+      case_id: "abc1234567",
+      reference: "ada@example.com:2026-11-29:abc1234567",
+      expires_at: "2026-12-14T20:00:00.000Z",
+    }).success).toBe(true);
   });
 });

@@ -98,6 +98,10 @@ export {
   SyncQuerySchema,
   PhotoErrorReportRequestSchema,
   PhotoErrorReportResponseSchema,
+  DebugCaseCreateSchema,
+  DebugCaseCreatedSchema,
+  DebugCasePhotoUploadSchema,
+  DebugCaseScopeSchema,
   UnitSystemSchema,
   UserProfileSchema,
   WeightQuerySchema,
@@ -181,6 +185,8 @@ export {
   nearestLoggedMeal,
 } from "./mealGroups";
 export type { DroppedMealFrame, MealPhotoStamp } from "./mealGroups";
+export { DEBUG_CASE_LIMITS, DEBUG_CASE_SCOPES, DEBUG_CASE_TTL_MS, debugCaseReference } from "./debugCase";
+export type { DebugCaseScope } from "./debugCase";
 export { alertsForPass } from "./logAlerts";
 export type { AlertMeal, LogAlert } from "./logAlerts";
 export { PHOTO_TRIAGE_POLICY, sendsForAnalysis, triage } from "./photoTriage";
@@ -220,6 +226,9 @@ export type {
   ExpectedErrorCategory,
   PhotoErrorReportRequest,
   PhotoErrorReportResponse,
+  DebugCaseCreate,
+  DebugCaseCreated,
+  DebugCasePhotoUpload,
   UnitSystem,
   UserProfile,
   WeightQuery,

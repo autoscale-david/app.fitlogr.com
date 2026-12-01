@@ -40,6 +40,8 @@ export { SyncChangesResponseSchema, SyncQuerySchema } from "./sync";
 export type { SyncChangesResponse, SyncQuery } from "./sync";
 export { PhotoErrorReportRequestSchema, PhotoErrorReportResponseSchema } from "./errorReports";
 export type { ExpectedErrorCategory, PhotoErrorReportRequest, PhotoErrorReportResponse } from "./errorReports";
+export { DebugCaseCreateSchema, DebugCaseCreatedSchema, DebugCasePhotoUploadSchema, DebugCaseScopeSchema } from "./debugCases";
+export type { DebugCaseCreate, DebugCaseCreated, DebugCasePhotoUpload } from "./debugCases";
 export {
   AccountDeleteRequestSchema,
   AccountDeleteResponseSchema,

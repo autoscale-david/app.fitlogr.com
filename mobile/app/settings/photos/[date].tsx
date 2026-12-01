@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import type { PhotoErrorReportRequest } from "@fitlogr/shared";
@@ -7,18 +7,17 @@ import { ReportErrorSheet } from "../../../components/ReportErrorSheet";
 import { DetailScreen, ui } from "../../../components/settingsUi";
 import { api, ApiError, OfflineError } from "../../../services/api";
 import { copyText } from "../../../services/copyText";
+import { uploadDayForDebugging, uploadEventForDebugging } from "../../../services/debugCase";
 import {
-  buildDayDebugData,
-  buildEventDebugData,
   eventPhotoUrls,
   formatDebugDayCounts,
-  formatDebugJson,
   formatReportSummary,
   formatStoredError,
   linkedWorkoutForEvent,
   sameStoredError,
   type EventDebugInput,
 } from "../../../services/debugCopy";
+import { finishDebugUpload, uploadFailureMessage } from "../../../services/debugUpload";
 import { dayHealth, listAuditEntries, type AuditEntry, type DayHealth, type DayWorkout } from "../../../services/engine/auditQuery";
 import { debugLog } from "../../../services/engine/debugLog";
 import { copyMealThumb } from "../../../services/engine/thumbs";
@@ -30,7 +29,6 @@ import { listPhotoErrorReports, savePhotoErrorReport, type PhotoErrorReport } fr
 import { queuePhotoUnexclude } from "../../../services/sync";
 import { clearLocalPhotoExclusion } from "../../../services/photos/unexclude";
 import { useStore } from "../../../services/store";
-import { colors } from "../../../theme";
 
 export default function PhotoDayScreen() {
   const params = useLocalSearchParams<{ date: string }>();
@@ -45,7 +43,11 @@ export default function PhotoDayScreen() {
   const [rowNotes, setRowNotes] = useState<Record<string, string>>({});
   const [confirmations, setConfirmations] = useState<Record<string, string>>({});
   const [reportFor, setReportFor] = useState<AuditEntry | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [busyLabel, setBusyLabel] = useState("Uploading...");
+  const [uploadNotes, setUploadNotes] = useState<Record<string, string>>({});
+  const [uploadErrors, setUploadErrors] = useState<Record<string, string>>({});
+  const uploading = useRef(false);
 
   const load = useCallback(async () => {
     if (!date) {
@@ -79,25 +81,30 @@ export default function PhotoDayScreen() {
   const counts = dayCounts(rows, health);
   const events = rows.map((row) => eventInput(row, health, reports));
 
-  function markCopied(key: string) {
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey((current) => (current === key ? null : current)), 2500);
-  }
-
-  function copyDay() {
-    const text = formatDebugJson(
-      buildDayDebugData({
-        date,
-        counts,
-        health,
-        events,
-      }),
-    );
-    if (copyText(text)) markCopied("day");
-  }
-
-  function copyEvent(input: EventDebugInput) {
-    if (copyText(formatDebugJson(buildEventDebugData(input)))) markCopied(input.row.id);
+  async function uploadScope(key: string, run: (onProgress: (label: string) => void) => Promise<string>) {
+    if (uploading.current) return;
+    uploading.current = true;
+    setBusyKey(key);
+    setBusyLabel("Uploading...");
+    setUploadNotes((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setUploadErrors((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    try {
+      const reference = await run((label) => setBusyLabel(label));
+      setUploadNotes((prev) => ({ ...prev, [key]: finishDebugUpload(reference, copyText) }));
+    } catch (error) {
+      setUploadErrors((prev) => ({ ...prev, [key]: uploadFailureMessage(error) }));
+    } finally {
+      uploading.current = false;
+      setBusyKey(null);
+    }
   }
 
   async function analyzeRow(row: AuditEntry) {
@@ -225,9 +232,17 @@ export default function PhotoDayScreen() {
 
   return (
     <DetailScreen title={date || "Debug Log"} onReload={load}>
-      <Pressable style={ui.primary} onPress={copyDay} accessibilityRole="button" accessibilityLabel="Copy Debug Data">
-        <Text style={ui.primaryText}>{copiedKey === "day" ? "Copied" : "Copy Debug Data"}</Text>
+      <Pressable
+        style={ui.primary}
+        disabled={busyKey !== null}
+        onPress={() => void uploadScope("day", (onProgress) => uploadDayForDebugging(date, onProgress))}
+        accessibilityRole="button"
+        accessibilityLabel="Upload For Debugging"
+      >
+        <Text style={ui.primaryText}>{busyKey === "day" ? busyLabel : "Upload For Debugging"}</Text>
       </Pressable>
+      {uploadNotes.day ? <Text style={ui.body}>{uploadNotes.day}</Text> : null}
+      {uploadErrors.day ? <Text style={ui.error}>{uploadErrors.day}</Text> : null}
       {loadError ? <Text style={ui.error}>{loadError}</Text> : null}
       <View style={ui.card}>
         <Text style={ui.cardTitle}>{formatDebugDayCounts(counts)}</Text>
@@ -303,8 +318,16 @@ export default function PhotoDayScreen() {
             <Pressable style={ui.secondary} onPress={() => setReportFor(row)} accessibilityRole="button">
               <Text style={ui.secondaryText}>Report Error</Text>
             </Pressable>
-            <Pressable style={ui.secondary} onPress={() => copyEvent(input)} accessibilityRole="button" accessibilityLabel="Copy Debug Data">
-              <Text style={ui.secondaryText}>{copiedKey === row.id ? "Copied" : "Copy Debug Data"}</Text>
+            {uploadNotes[row.id] ? <Text style={ui.body}>{uploadNotes[row.id]}</Text> : null}
+            {uploadErrors[row.id] ? <Text style={ui.error}>{uploadErrors[row.id]}</Text> : null}
+            <Pressable
+              style={ui.secondary}
+              disabled={busyKey !== null}
+              onPress={() => void uploadScope(row.id, (onProgress) => uploadEventForDebugging(date, row.id, onProgress))}
+              accessibilityRole="button"
+              accessibilityLabel="Upload For Debugging"
+            >
+              <Text style={ui.secondaryText}>{busyKey === row.id ? busyLabel : "Upload For Debugging"}</Text>
             </Pressable>
             {row.aiState === "excluded" ? (
               <Pressable style={ui.secondary} disabled={analyzingId !== null} onPress={() => void unexcludeRow(row)} accessibilityRole="button">
