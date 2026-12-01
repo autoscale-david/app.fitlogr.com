@@ -1042,54 +1042,43 @@ export async function analyzeUploadedPhotos(
     if (mealDate) dates.add(mealDate);
   };
 
-  if (candidate && grouped.parsed.sameMeal) {
-    const force = fresh.some((photo) => photo.metadata.force_meal === true);
-    const rawVision = grouped.parsed.groups[0]?.vision;
-    const vision = rawVision ? withForcedMeal(rawVision, force) : undefined;
-    if (grouped.parsed.groups[0] && vision) grouped.parsed.groups[0].vision = vision;
-    if (vision && isConfirmedMeal(vision, force)) {
-      const items = vision.items.length > 0 ? vision.items : [placeholderItem(vision)];
-      const replaced = await replaceAiEstimate(db, userId, candidate.id, vision, items, stamp, now);
-      if (!replaced) {
-        await db.prepare("UPDATE meals SET updated_at = ? WHERE id = ? AND user_id = ?").bind(stamp, candidate.id, userId).run();
-      }
-      await attachFresh(fresh, candidate.id, vision, "attached");
-      dates.add(candidate.local_date);
-    } else if (vision) {
-      for (const photo of fresh) {
+  const slots = new Map(visionPhotos.map((photo, visionIndex) => [visionIndex, photo]));
+  const groups = grouped.parsed.groups.slice();
+  for (const index of grouped.parsed.unassigned) {
+    const photo = slots.get(index);
+    if (!photo || photo.role !== "new") continue;
+    const single = await analyzeMealVision(deps.fetch, config, photo.bytes, { forceMeal: photo.metadata.force_meal === true });
+    await logAttempts(db, userId, single.attempts, assignPhotoId(photo), now);
+    groups.push({ photoIndexes: [index], vision: withForcedMeal(single.analysis, photo.metadata.force_meal === true) });
+  }
+  for (const group of groups) {
+    const inGroup = group.photoIndexes.map((index) => slots.get(index)).filter((photo): photo is NonNullable<typeof photo> => Boolean(photo));
+    const members = inGroup.filter((photo) => photo.role === "new" && !photo.duplicateOf);
+    if (members.length === 0) continue;
+    // A nearby meal is only extended when this group also contains one of its photos. Time alone does not attach.
+    const sharesLoggedMeal = Boolean(candidate) && inGroup.some((photo) => photo.role === "context" && photo.existingPhotoId);
+    const force = members.some((photo) => photo.metadata.force_meal === true);
+    const vision = withForcedMeal(group.vision, force);
+    group.vision = vision;
+    if (!isConfirmedMeal(vision, force)) {
+      for (const photo of members) {
         await storePhoto(photo, "analyzed_non_meal", false, vision, null);
         mealIdFor.set(photo.index, null);
         outcomeFor.set(photo.index, "not_meal");
       }
+      continue;
     }
-  } else {
-    const slots = new Map(visionPhotos.map((photo, visionIndex) => [visionIndex, photo]));
-    const groups = grouped.parsed.groups.slice();
-    for (const index of grouped.parsed.unassigned) {
-      const photo = slots.get(index);
-      if (!photo || photo.role !== "new") continue;
-      const single = await analyzeMealVision(deps.fetch, config, photo.bytes, { forceMeal: photo.metadata.force_meal === true });
-      await logAttempts(db, userId, single.attempts, assignPhotoId(photo), now);
-      groups.push({ photoIndexes: [index], vision: withForcedMeal(single.analysis, photo.metadata.force_meal === true) });
-    }
-    for (const group of groups) {
-      const members = group.photoIndexes
-        .map((index) => slots.get(index))
-        .filter((photo): photo is (typeof fresh)[number] => Boolean(photo) && photo?.role === "new" && !photo.duplicateOf);
-      if (members.length === 0) continue;
-      const force = members.some((photo) => photo.metadata.force_meal === true);
-      const vision = withForcedMeal(group.vision, force);
-      group.vision = vision;
-      if (!isConfirmedMeal(vision, force)) {
-        for (const photo of members) {
-          await storePhoto(photo, "analyzed_non_meal", false, vision, null);
-          mealIdFor.set(photo.index, null);
-          outcomeFor.set(photo.index, "not_meal");
-        }
-        continue;
+    const items = vision.items.length > 0 ? vision.items : [placeholderItem(vision)];
+    if (candidate && sharesLoggedMeal) {
+      const replaced = await replaceAiEstimate(db, userId, candidate.id, vision, items, stamp, now);
+      if (!replaced) {
+        await db.prepare("UPDATE meals SET updated_at = ? WHERE id = ? AND user_id = ?").bind(stamp, candidate.id, userId).run();
       }
-      const items = vision.items.length > 0 ? vision.items : [placeholderItem(vision)];
-      const totals = totalsFromVisionItems(items);
+      await attachFresh(members, candidate.id, vision, "attached");
+      dates.add(candidate.local_date);
+      continue;
+    }
+    const totals = totalsFromVisionItems(items);
       const primary = members[0];
       if (!primary) continue;
       const mealId = uuidv7(now.getTime() + 30 + primary.index);
@@ -1159,7 +1148,6 @@ export async function analyzeUploadedPhotos(
       mealsTouched.add(mealId);
       dates.add(primary.metadata.local_date);
       created = true;
-    }
   }
 
   for (const [droppedId, keptId] of deferred) {

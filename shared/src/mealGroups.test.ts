@@ -187,6 +187,25 @@ describe("multi-photo vision parsing", () => {
       ["Tofu", 200],
     ]);
   });
+
+  it("does not copy one estimate onto photos the model left out of the meal", () => {
+    const partial = parseMealGroupVision(
+      {
+        same_meal: true,
+        groups: [{ photo_indexes: [0, 1], ...mealFields, meal_name: "Ramen", items: [item("Ramen", 503)] }],
+      },
+      6,
+    );
+    expect(partial?.sameMeal).toBe(true);
+    expect(partial?.groups[0]?.photoIndexes).toEqual([0, 1]);
+    expect(partial?.unassigned).toEqual([2, 3, 4, 5]);
+    expect(partial?.groups[0]?.vision.items.map((entry) => entry.calories_kcal)).toEqual([503]);
+
+    const bare = parseMealGroupVision({ ...mealFields, meal_name: "Ramen", items: [item("Ramen", 503)] }, 6);
+    expect(bare?.sameMeal).toBe(false);
+    expect(bare?.groups[0]?.photoIndexes).toEqual([0]);
+    expect(bare?.unassigned).toEqual([1, 2, 3, 4, 5]);
+  });
 });
 
 describe("meal photo ids", () => {

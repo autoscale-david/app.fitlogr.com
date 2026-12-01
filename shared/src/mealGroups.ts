@@ -48,10 +48,11 @@ export function dedupeMealFrames<T extends MealPhotoStamp>(frames: readonly T[])
 }
 
 /**
- * Groups photos that might be one meal.
- * Photos on different local dates never share a group, even when the clock gap is under an hour.
- * Within a date, grouping is chained: a photo joins the open group when it is within an hour of
- * the previous photo, so 12:00, 12:50, and 1:40 are one candidate set.
+ * Photos to send in one vision call. This is not a decision that they are one meal.
+ * Photos on different local dates never share a call, even when the clock gap is under an hour.
+ * Within a date, a photo joins the open set when it is within an hour of the previous photo,
+ * so 12:00, 12:50, and 1:40 are one candidate set. The model then keeps related foods together
+ * and saves unrelated foods as separate meals.
  */
 export function clusterMealPhotos<T extends MealPhotoStamp>(frames: readonly T[]): T[][] {
   const byDate = new Map<string, T[]>();

@@ -148,6 +148,9 @@ describe("openrouter vision", () => {
     }
     expect(single).toContain("You classify one photo");
     expect(group).toContain("Deduplicate dishes");
+    expect(group).toContain("does not make them one meal");
+    expect(group).toContain("Do not combine unrelated foods");
+    expect(group).toContain("extra food raises the total");
   });
 
   it("tells Analyze Now to estimate a borderline packaged serving", () => {

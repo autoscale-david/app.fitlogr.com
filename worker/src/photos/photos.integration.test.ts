@@ -30,7 +30,7 @@ let pending: { nonce: string; sub: string; email: string; name: string; refreshT
 let refreshMode: "ok" | "revoked" = "ok";
 let mediaMode: "ok" | "missing" | "quota" = "ok";
 let visionMode: "meal" | "not_meal" | "workout" | "ignore" | "bad_json" | "priced_ignore" = "meal";
-let groupMode: "same" | "split" = "same";
+let groupMode: "same" | "split" | "mixed" | "extra" | "unrelated" = "same";
 let lastVisionPrompt = "";
 let lastVisionImages = 0;
 let burstLimit: string | undefined;
@@ -607,6 +607,99 @@ describe("meal photo analysis", () => {
     await expectMergedOrder("order-early", jpeg(41), "5555555555555555", early, jpeg(42), "6666666666666666", late);
     await expectMergedOrder("order-late", jpeg(43), "7777777777777777", late, jpeg(44), "8888888888888888", early);
   });
+
+  it("splits a six-photo hour into related angles and unrelated foods", async () => {
+    const user = await signIn("mixedsix");
+    await consent(user.access_token);
+    groupMode = "mixed";
+    const stamps = ["19:00", "19:04", "19:08", "19:12", "19:16", "19:20"];
+    const hashes = ["0000000000000000", "ffffffffffffffff", "0f0f0f0f0f0f0f0f", "f0f0f0f0f0f0f0f0", "aaaaaaaaaaaaaaaa", "5555555555555555"];
+    const response = await analyzeGroup(
+      user.access_token,
+      stamps.map((clock, index) => ({
+        image: jpeg(51 + index),
+        dhash: hashes[index] ?? "0000000000000000",
+        capturedAt: `2026-11-29T${clock}:00.000Z`,
+        localDate: "2026-11-29",
+      })),
+    );
+    expect(response.status).toBe(201);
+    const body = await response.json();
+    expect(lastVisionImages).toBe(6);
+    expect(lastVisionPrompt).toContain("Do not combine unrelated foods");
+    expect(body.same_meal).toBe(false);
+    expect(body.meals).toHaveLength(4);
+    const meals = await database
+      .prepare("SELECT id, name, calories_kcal FROM meals WHERE user_id = ? AND deleted_at IS NULL ORDER BY eaten_at")
+      .bind(user.userId)
+      .all<{ id: string; name: string; calories_kcal: number }>();
+    expect(meals.results.map((meal) => meal.name)).toEqual(["Ramen", "Salad", "Burger", "Protein bar"]);
+    expect(meals.results.map((meal) => meal.calories_kcal)).toEqual([640, 220, 700, 190]);
+    const ramen = meals.results[0];
+    const photos = await database.prepare("SELECT COUNT(*) AS n FROM meal_photos WHERE meal_id = ?").bind(ramen?.id).first<{ n: number }>();
+    expect(photos?.n).toBe(2);
+    const ramenItems = await database
+      .prepare("SELECT name, calories_kcal FROM meal_items WHERE meal_id = ? AND deleted_at IS NULL")
+      .bind(ramen?.id)
+      .all<{ name: string; calories_kcal: number }>();
+    expect(ramenItems.results).toEqual([{ name: "Ramen", calories_kcal: 640 }]);
+  });
+
+  it("adds a new dish to a related meal and leaves an unrelated photo as its own meal", async () => {
+    const user = await signIn("extradish");
+    await consent(user.access_token);
+    const firstImage = jpeg(61);
+    const createdResponse = await analyze(user.access_token, firstImage, "1111000011110000", {
+      captured_at: "2026-11-29T19:22:00.000Z",
+      local_date: "2026-11-29",
+      upload_to_google_photos: false,
+      force_meal: true,
+    });
+    expect(createdResponse.status).toBe(201);
+    const created = await createdResponse.json();
+    expect(created.meal.calories_kcal).toBe(150.7);
+
+    groupMode = "extra";
+    const added = await analyzeGroup(
+      user.access_token,
+      [
+        { image: firstImage, dhash: "1111000011110000", capturedAt: "2026-11-29T19:22:00.000Z", localDate: "2026-11-29", role: "context" },
+        { image: jpeg(62), dhash: "2222000022220000", capturedAt: "2026-11-29T19:27:00.000Z", localDate: "2026-11-29", role: "new", forceMeal: true },
+      ],
+      created.meal.id,
+    );
+    expect(added.status).toBe(200);
+    const addedBody = await added.json();
+    expect(addedBody.meal.id).toBe(created.meal.id);
+    expect(addedBody.meal.calories_kcal).toBe(270.7);
+    expect(addedBody.meal.items.map((item: { name: string }) => item.name).sort()).toEqual(["Chicken", "Miso soup", "Rice"]);
+    expect(addedBody.meal.photo_ids).toHaveLength(2);
+    const stillOne = await database.prepare("SELECT COUNT(*) AS n FROM meals WHERE user_id = ? AND deleted_at IS NULL").bind(user.userId).first<{ n: number }>();
+    expect(stillOne?.n).toBe(1);
+
+    groupMode = "unrelated";
+    const separate = await analyzeGroup(
+      user.access_token,
+      [
+        { image: firstImage, dhash: "1111000011110000", capturedAt: "2026-11-29T19:22:00.000Z", localDate: "2026-11-29", role: "context" },
+        { image: jpeg(63), dhash: "3333000033330000", capturedAt: "2026-11-29T19:30:00.000Z", localDate: "2026-11-29", role: "new", forceMeal: true },
+      ],
+      created.meal.id,
+    );
+    expect(separate.status).toBe(201);
+    const separateBody = await separate.json();
+    expect(separateBody.same_meal).toBe(false);
+    expect(separateBody.meal.id).not.toBe(created.meal.id);
+    expect(separateBody.meal.name).toBe("Cookie");
+    expect(separateBody.meal.calories_kcal).toBe(180);
+    expect(separateBody.meal.photo_ids).toHaveLength(1);
+    const original = await database.prepare("SELECT calories_kcal FROM meals WHERE id = ?").bind(created.meal.id).first<{ calories_kcal: number }>();
+    expect(original?.calories_kcal).toBe(270.7);
+    const originalPhotos = await database.prepare("SELECT COUNT(*) AS n FROM meal_photos WHERE meal_id = ?").bind(created.meal.id).first<{ n: number }>();
+    expect(originalPhotos?.n).toBe(2);
+    const live = await database.prepare("SELECT COUNT(*) AS n FROM meals WHERE user_id = ? AND deleted_at IS NULL").bind(user.userId).first<{ n: number }>();
+    expect(live?.n).toBe(2);
+  });
 });
 
 async function signIn(name: string) {
@@ -838,8 +931,47 @@ async function mockFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
         burn_kcal: null,
         items: [{ ...food, quantity: 1, unit: "serving", estimated_grams: 120, protein_g: 8, carbs_g: 6, fat_g: 4, confidence: 0.8 }],
       });
+      const food = (name: string, calories: number, protein = 10, carbs = 10, fat = 4) => ({
+        name,
+        quantity: 1,
+        unit: "serving",
+        estimated_grams: 120,
+        calories_kcal: calories,
+        protein_g: protein,
+        carbs_g: carbs,
+        fat_g: fat,
+        confidence: 0.8,
+      });
       const payload = groupMode === "split"
         ? { same_meal: false, groups: [mealGroup([0], "Lunch", { name: "Ramen", calories_kcal: 640 }), mealGroup([1], "Snack", { name: "Cookie", calories_kcal: 180 })] }
+        : groupMode === "mixed"
+          ? {
+              same_meal: false,
+              groups: [
+                mealGroup([0, 1], "Ramen", { name: "Ramen", calories_kcal: 640 }),
+                mealGroup([2, 3], "Salad", { name: "Salad", calories_kcal: 220 }),
+                mealGroup([4], "Burger", { name: "Burger", calories_kcal: 700 }),
+                mealGroup([5], "Protein bar", { name: "Protein bar", calories_kcal: 190 }),
+              ],
+            }
+          : groupMode === "unrelated"
+            ? { same_meal: false, groups: [mealGroup([0], "Chicken rice bowl", { name: "Chicken", calories_kcal: 100.4 }), mealGroup([1], "Cookie", { name: "Cookie", calories_kcal: 180 })] }
+            : groupMode === "extra"
+              ? {
+                  same_meal: true,
+                  groups: [{
+                    photo_indexes: Array.from({ length: lastVisionImages }, (_, index) => index),
+                    classification: "meal",
+                    is_meal: true,
+                    confidence: 0.91,
+                    meal_name: "Chicken rice bowl",
+                    suggested_meal_type: "lunch",
+                    notes: null,
+                    reason: "Same bowl, plus miso.",
+                    burn_kcal: null,
+                    items: [food("Chicken", 100.4, 20.2, 0, 3.3), food("Rice", 50.25, 10.1, 5.1, 1.2), food("Miso soup", 120, 6, 10, 4)],
+                  }],
+                }
         : {
             same_meal: true,
             groups: [{

@@ -346,12 +346,11 @@ export async function importPreparedPhoto(
   }
 }
 
-function buildStoredEstimate(analyzed: AnalyzePhotoResponse): StoredPhotoEstimate | null {
-  const meal = analyzed.meal;
+function buildStoredEstimate(analyzed: AnalyzePhotoResponse, meal: Meal | null | undefined = analyzed.meal): StoredPhotoEstimate | null {
   const est = analyzed.estimate;
   if (!meal && !est) return null;
   const mealItems = meal?.items
-    .filter((item) => !item.deleted_at)
+    ?.filter((item) => !item.deleted_at)
     .map((item) => ({ name: item.name, kcal: item.calories_kcal }));
   return {
     name: meal?.name,
@@ -502,8 +501,9 @@ export interface GroupImportResult {
 }
 
 /**
- * Estimates several photos as one meal.
- * Context photos are ones already logged; new photos are the ones this pass is adding.
+ * Sends several photos in one vision call. The model keeps related foods as one meal and
+ * saves unrelated foods as separate meals. Context photos are ones already logged, so a new
+ * photo is attached only when the model groups it with them.
  * A meal the person already edited keeps their name, items, and calories. The new photo is still attached.
  */
 export async function importPhotoGroup(
@@ -644,7 +644,7 @@ export async function importPreparedCluster(db: SQLiteDatabase, photos: readonly
   const chunks = chunkMealCluster(kept, Math.max(1, PHOTO_LIMITS.maxMealPhotos - contextPhotos.length));
   for (const chunk of chunks) {
     const grouped = await importPhotoGroup(db, {
-      candidateMealId: context?.mealId,
+      candidateMealId: contextPhotos.length > 0 ? context?.mealId : undefined,
       photos: [
         ...contextPhotos,
         ...chunk.map((photo) => ({
@@ -730,6 +730,7 @@ async function persistGroupedMeals(db: SQLiteDatabase, analyzed: AnalyzePhotoRes
     const assigned = assignmentFor(analyzed, index, photo);
     const remote = remoteIdFor(analyzed, photo);
     const mealId = assigned.outcome === "not_meal" ? null : assigned.mealId;
+    const meal = mealId ? mealById(analyzed, mealId) : null;
     await remember(db, {
       assetId: photo.assetId,
       image: photo.image,
@@ -740,7 +741,7 @@ async function persistGroupedMeals(db: SQLiteDatabase, analyzed: AnalyzePhotoRes
       mealId,
       classification: assigned.outcome === "not_meal" ? (analyzed.classification ?? "ignore") : "meal",
       confidence: analyzed.estimate?.confidence ?? null,
-      estimate: buildStoredEstimate(analyzed),
+      estimate: buildStoredEstimate(analyzed, meal),
       aiAt: new Date().toISOString(),
     });
   }
@@ -811,7 +812,7 @@ function resultForGroupedPhoto(
 ): ImportResult {
   const assigned = assignmentFor(analyzed, index, photo);
   const remote = remoteIdFor(analyzed, photo);
-  const meal = (analyzed.meals ?? []).find((item) => item.id === assigned.mealId) ?? (analyzed.meal?.id === assigned.mealId ? analyzed.meal : null);
+  const meal = assigned.mealId ? mealById(analyzed, assigned.mealId) : null;
   const shared = {
     remotePhotoId: remote,
     mealId: assigned.mealId,
@@ -819,7 +820,7 @@ function resultForGroupedPhoto(
     kcal: meal?.calories_kcal,
     classification: (assigned.outcome === "not_meal" ? analyzed.classification ?? "ignore" : "meal") as ImportResult["classification"],
     confidence: analyzed.estimate?.confidence ?? null,
-    estimate: buildStoredEstimate(analyzed),
+    estimate: buildStoredEstimate(analyzed, meal),
   };
   if (assigned.outcome === "duplicate") return { kind: "duplicate", message: "That meal photo is already logged.", ...shared };
   if (assigned.outcome === "not_meal") {
@@ -834,6 +835,10 @@ function resultForGroupedPhoto(
     ...shared,
     ...(primary ? {} : { thumbVariant: photo.assetId }),
   };
+}
+
+function mealById(analyzed: AnalyzePhotoResponse, mealId: string): Meal | null {
+  return (analyzed.meals ?? []).find((item) => item.id === mealId) ?? (analyzed.meal?.id === mealId ? analyzed.meal : null);
 }
 
 function assignmentFor(

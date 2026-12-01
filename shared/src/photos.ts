@@ -135,9 +135,9 @@ export interface ParsedMealGroup {
 }
 
 /**
- * Reads a multi-photo vision payload. A single-photo MealVision object is treated as one meal
- * covering every image, so a model that ignores the group shape still returns a usable estimate.
- * When `same_meal` is true, dishes are collapsed to one list (same name kept once).
+ * Reads a multi-photo vision payload.
+ * `same_meal` true collapses listed photos into one item list and counts a repeated dish once.
+ * Photos the model left out stay unassigned. A single-photo payload is not copied onto the other images.
  */
 export function parseMealGroupVision(input: unknown, imageCount: number): ParsedMealGroup | null {
   const count = Math.max(0, Math.floor(imageCount));
@@ -146,7 +146,8 @@ export function parseMealGroupVision(input: unknown, imageCount: number): Parsed
   if (!record || !Array.isArray(record.groups)) {
     const single = MealVisionSchema.safeParse(input);
     if (!single.success) return null;
-    return { sameMeal: true, groups: [{ photoIndexes: indexRange(count), vision: single.data }], unassigned: [] };
+    if (count === 1) return { sameMeal: true, groups: [{ photoIndexes: [0], vision: single.data }], unassigned: [] };
+    return { sameMeal: false, groups: [{ photoIndexes: [0], vision: single.data }], unassigned: indexRange(count).slice(1) };
   }
   const parsedGroups: { photoIndexes: number[]; vision: MealVision }[] = [];
   for (const group of record.groups) {
@@ -164,10 +165,16 @@ export function parseMealGroupVision(input: unknown, imageCount: number): Parsed
     const richest = [...parsedGroups].sort((a, b) => b.vision.items.length - a.vision.items.length)[0];
     if (!richest) return null;
     const items = parsedGroups.length === 1 ? richest.vision.items : dedupeVisionItems(parsedGroups.flatMap((group) => group.vision.items));
+    const listed: number[] = [];
+    for (const group of parsedGroups) {
+      for (const index of group.photoIndexes) {
+        if (!listed.includes(index)) listed.push(index);
+      }
+    }
     return {
       sameMeal: true,
-      groups: [{ photoIndexes: indexRange(count), vision: { ...richest.vision, items } }],
-      unassigned: [],
+      groups: [{ photoIndexes: listed, vision: { ...richest.vision, items } }],
+      unassigned: indexRange(count).filter((index) => !listed.includes(index)),
     };
   }
   const used = new Set<number>();

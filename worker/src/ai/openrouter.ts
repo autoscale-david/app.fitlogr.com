@@ -50,17 +50,18 @@ Use this exact JSON key order so you verify visual evidence before choosing numb
 4. reason is one short sentence explaining the classification.`;
 
 export function groupVisionPrompt(imageCount: number): string {
-  return `You compare ${imageCount} photos for a nutrition log and estimate calories. They were taken within one hour. Reply with JSON only, no markdown fences or extra text.
+  return `You compare ${imageCount} photos for a nutrition log and estimate calories. They were taken within one hour, but a shared hour does not make them one meal. Reply with JSON only, no markdown fences or extra text.
 {"same_meal":boolean,"groups":[{"photo_indexes":number[],"classification":"meal"|"workout"|"ignore","is_meal":boolean,"confidence":number,"meal_name":string|null,"suggested_meal_type":"breakfast"|"lunch"|"dinner"|"snack"|"meal"|null,"notes":string|null,"reason":string,"burn_kcal":number|null,"items":[{"name":string,"quantity":number,"unit":string,"estimated_grams":number|null,"protein_g":number,"carbs_g":number,"fat_g":number,"calories_kcal":number,"confidence":number}]}]}
 
-The photos are attached in order. Photo index 0 is the first image.
+The photos are attached in order. Photo index 0 is the first image. An earlier photo may already be one logged meal. A later photo joins that meal only when the food is related.
 
-1. same_meal is true only when the photos are one dining session: the same table or setting, overlapping dishes, a different camera angle, or extra dishes from that same sitting. A second angle of the same dinner is the same meal. Lunch and an unrelated snack are different meals even if both were taken within the hour.
-2. If same_meal is true, return exactly one group and list every photo index in photo_indexes. Deduplicate dishes visible from more than one angle: count a shared dish once, and include a dish that appears in only one photo. Return one meal_name and one items list for the whole meal. Do not add a second copy of a dish just because another photo shows it.
-3. If same_meal is false, return one group per distinct meal. Put each photo index in exactly one group, with that meal's own items.
-4. classification "meal" is plated food, a caloric drink, or one sealed single serving. ${PACKAGED_SERVING_RULE} classification "workout" is only an exercise console showing calories burned above 0. classification "ignore" includes ${RETAIL_CONTEXT_RULE}. Everything else that is not food, a drink, or a workout is "ignore" with items [].
-5. For a meal, estimate each food once from the plate, cup, and utensils you can see. Use realistic cooked portions and visible fats or sauces. Ground protein_g, carbs_g, fat_g, and calories_kcal so calories_kcal is about 4*protein_g + 4*carbs_g + 9*fat_g.
-6. reason is one short sentence.`;
+1. same_meal is true only when every photo shows related food from one meal: another angle of the same dish, plate, or bowl, or dishes that are clearly one shared table spread. A second angle of the same dinner is the same meal.
+2. same_meal is false when any photo shows food that is not part of that meal. A different dish, drink, snack, or packaged serving taken in the same hour is its own meal. Do not combine unrelated foods.
+3. If same_meal is true, return exactly one group and list only the related photo indexes in photo_indexes. Deduplicate dishes that are the same plate seen from more than one angle: count that dish once. Any additional distinct dish, drink, or side MUST be its own item. The items list is the whole meal, not only the first photo, and the meal calories are the sum of those items, so extra food raises the total. Do not return the first photo's items unchanged when another photo shows more food.
+4. If same_meal is false, return one group per distinct meal. Put each photo index in exactly one group, with only that meal's items. Leave unrelated photos out of each other's photo_indexes.
+5. classification "meal" is plated food, a caloric drink, or one sealed single serving. ${PACKAGED_SERVING_RULE} classification "workout" is only an exercise console showing calories burned above 0. classification "ignore" includes ${RETAIL_CONTEXT_RULE}. Everything else that is not food, a drink, or a workout is "ignore" with items [].
+6. For a meal, estimate each distinct food once from the plate, cup, and utensils you can see. Use realistic cooked portions and visible fats or sauces. Ground protein_g, carbs_g, fat_g, and calories_kcal so calories_kcal is about 4*protein_g + 4*carbs_g + 9*fat_g.
+7. reason is one short sentence.`;
 }
 
 export function composeVisionPrompt(imageCount: number, forceMeal = false): string {
