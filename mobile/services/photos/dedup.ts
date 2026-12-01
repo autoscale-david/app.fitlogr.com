@@ -140,17 +140,18 @@ export async function findLocalDuplicate(
 
       if (input.dhash && row.perceptual_hash) {
         const dist = hammingDistance(input.dhash, row.perceptual_hash);
-        if (dist <= PHOTO_LIMITS.nearDuplicateDistance && (!forceMeal || gap <= PHOTO_LIMITS.sameMomentMs)) {
+        const similarBurst = gap <= PHOTO_LIMITS.sameMomentMs && dist <= PHOTO_LIMITS.burstHashDistance;
+        if ((dist <= PHOTO_LIMITS.nearDuplicateDistance && (!forceMeal || gap <= PHOTO_LIMITS.sameMomentMs)) || similarBurst) {
           return {
             kind: "duplicate",
             message: "That meal photo is already logged.",
             mealId: row.meal_id,
             remotePhotoId: row.remote_photo_id,
-            reason: `near_dhash_${dist}`,
+            reason: similarBurst && dist > PHOTO_LIMITS.nearDuplicateDistance ? "burst" : `near_dhash_${dist}`,
             preserveExistingRow: false,
           };
         }
-      } else if (gap <= PHOTO_LIMITS.sameMomentMs) {
+      } else if (Boolean(input.dhash) !== Boolean(row.perceptual_hash) && gap <= PHOTO_LIMITS.sameMomentMs) {
         return {
           kind: "duplicate",
           message: "That meal photo is already logged.",
@@ -170,7 +171,7 @@ export async function findLocalDuplicate(
     for (const meal of dayMeals) {
       const mealMs = Date.parse(meal.eaten_at);
       if (!Number.isFinite(mealMs)) continue;
-      if (Math.abs(mealMs - capturedMs) <= PHOTO_LIMITS.sameMomentMs) {
+      if (!input.dhash && Math.abs(mealMs - capturedMs) <= PHOTO_LIMITS.sameMomentMs) {
         return {
           kind: "duplicate",
           message: "That meal photo is already logged.",

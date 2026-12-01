@@ -45,7 +45,7 @@ Use this exact JSON key order so you verify visual evidence before choosing numb
 - Estimate realistic cooked/plated gram weight (estimated_grams) from actual plate area and mound depth rather than tiny textbook minimums: a palm-sized cooked meat/fish portion is ~120-150g and a generous entree portion is ~180-250g; 1 cup cooked grains/pasta is ~160-180g; a full cafe pastry, thick waffle, or whole bagel is ~110-150g while half a bagel or small thin cut is ~45-55g; a generous mound of nuts is ~45-55g.
 - Account for visible or clearly prepared fats, dressings, sauces, syrups, spreads, and milk in coffee drinks (1 tsp oil ~4.5g / 40 kcal; 1 tbsp oil or vinaigrette ~14g / 115-120 kcal; 1-2 tbsp creamy sauce/mayo ~15-30g / 100-200 kcal; 1-2 tbsp syrup ~20-40g / 52-105 kcal). Do not add oil to plain raw produce or dry steamed foods, and do not double-count oil/dressing both inside a dish item and as a separate oil item.
 - Ground protein_g, carbs_g, fat_g, and calories_kcal in USDA FoodData Central densities for estimated_grams, and verify each item satisfies calories_kcal ≈ 4*protein_g + 4*carbs_g + 9*fat_g.
-- For one packaged serving, prefer the printed nutrition for that serving. Use quantity 1 and a unit of bar, cup, bottle, or package. If calories are not printed, estimate them from the visible protein, carbs, fat, or sugar and a typical product of that brand. Do not skip a sealed single serving.
+- For one packaged serving, prefer the printed nutrition for that serving. Use quantity 1 and a unit of bar, cup, bottle, or package. If calories are not printed, estimate them from the visible protein, carbs, fat, or sugar and a typical product of that brand. Do not skip a sealed single serving. When the package lists net carbs plus fiber or sugar alcohols, set carbs_g to the net carbs so calories stay near 4*protein_g + 4*carbs_g + 9*fat_g. If you cannot read the nutrition label and you use a typical product profile, set confidence to at most 0.65 and say "typical profile" in notes. Never use confidence 1 for a typical profile.
 
 4. reason is one short sentence explaining the classification.`;
 
@@ -60,14 +60,29 @@ The photos are attached in order. Photo index 0 is the first image. An earlier p
 3. If same_meal is true, return exactly one group and list only the related photo indexes in photo_indexes. Deduplicate dishes that are the same plate seen from more than one angle: count that dish once. Any additional distinct dish, drink, or side MUST be its own item. The items list is the whole meal, not only the first photo, and the meal calories are the sum of those items, so extra food raises the total. Do not return the first photo's items unchanged when another photo shows more food.
 4. If same_meal is false, return one group per distinct meal. Put each photo index in exactly one group, with only that meal's items. Leave unrelated photos out of each other's photo_indexes.
 5. classification "meal" is plated food, a caloric drink, or one sealed single serving. ${PACKAGED_SERVING_RULE} classification "workout" is only an exercise console showing calories burned above 0. classification "ignore" includes ${RETAIL_CONTEXT_RULE}. Everything else that is not food, a drink, or a workout is "ignore" with items [].
-6. For a meal, estimate each distinct food once from the plate, cup, and utensils you can see. Use realistic cooked portions and visible fats or sauces. Ground protein_g, carbs_g, fat_g, and calories_kcal so calories_kcal is about 4*protein_g + 4*carbs_g + 9*fat_g.
-7. reason is one short sentence.`;
+6. For a meal, estimate each distinct food once from the plate, cup, and utensils you can see. Use realistic cooked portions and visible fats or sauces. Ground protein_g, carbs_g, fat_g, and calories_kcal so calories_kcal is about 4*protein_g + 4*carbs_g + 9*fat_g. When the package lists net carbs plus fiber or sugar alcohols, set carbs_g to the net carbs. If you cannot read the nutrition label and you use a typical product profile, set confidence to at most 0.65 and say "typical profile" in notes.
+7. Do not copy foods from a different meal that is already logged. A shared hour is not a reason to add that meal's plate to this one.
+8. reason is one short sentence.`;
 }
 
-export function composeVisionPrompt(imageCount: number, forceMeal = false): string {
-  const base = imageCount > 1 ? groupVisionPrompt(imageCount) : VISION_PROMPT;
-  if (!forceMeal) return base;
-  return `${base}\n\n${FORCE_MEAL_INSTRUCTION}`;
+export interface VisionPromptHints {
+  capturedLocal?: string | null;
+  otherMeals?: readonly string[] | null;
+}
+
+export function composeVisionPrompt(imageCount: number, forceMeal = false, hints?: VisionPromptHints): string {
+  const parts = [imageCount > 1 ? groupVisionPrompt(imageCount) : VISION_PROMPT];
+  if (hints?.capturedLocal) {
+    parts.push(
+      `The photo was taken at ${hints.capturedLocal} local time. Set suggested_meal_type from that local time, never from UTC. Evening local time is dinner.`,
+    );
+  }
+  const others = (hints?.otherMeals ?? []).map((name) => name.trim()).filter((name) => name.length > 0);
+  if (others.length > 0) {
+    parts.push(`These other meals are already logged separately and must not be folded into this estimate: ${others.join("; ")}.`);
+  }
+  if (forceMeal) parts.push(FORCE_MEAL_INSTRUCTION);
+  return parts.join("\n\n");
 }
 
 export interface VisionConfig {
@@ -81,6 +96,8 @@ export interface VisionConfig {
 /** `forceMeal` is set when the person taps Analyze Now. */
 export interface VisionCallOptions {
   forceMeal?: boolean;
+  capturedLocal?: string | null;
+  otherMeals?: readonly string[] | null;
 }
 
 export interface VisionAttempt {
@@ -263,7 +280,13 @@ export function visionCompletionInit(
   const images = image instanceof Uint8Array ? [image] : [...image];
   const grouped = images.length > 1;
   const content: Array<{ type: string; text?: string; image_url?: { url: string } }> = [
-    { type: "text", text: composeVisionPrompt(images.length, options?.forceMeal === true) },
+    {
+      type: "text",
+      text: composeVisionPrompt(images.length, options?.forceMeal === true, {
+        capturedLocal: options?.capturedLocal,
+        otherMeals: options?.otherMeals,
+      }),
+    },
   ];
   images.forEach((bytes, index) => {
     if (grouped) content.push({ type: "text", text: `Photo index ${index}.` });

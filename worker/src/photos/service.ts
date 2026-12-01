@@ -6,8 +6,11 @@ import {
   atwaterWarning,
   dedupeMealFrames,
   explicitPickReopens,
+  foodsFromOtherMeals,
+  formatLocalCaptureLabel,
   isConfirmedMeal,
   matchHash,
+  mealTypeForCapture,
   totalsFromVisionItems,
   type AnalyzeGroupPhoto,
   type AnalyzePhotoResponse,
@@ -100,8 +103,11 @@ export async function analyzeUploadedPhoto(
   let analysis: MealVision;
   let attempts: VisionAttempt[];
   try {
-    const vision = await analyzeMealVision(deps.fetch, config, file.bytes, { forceMeal });
-    analysis = withForcedMeal(vision.analysis, forceMeal);
+    const vision = await analyzeMealVision(deps.fetch, config, file.bytes, {
+      forceMeal,
+      capturedLocal: formatLocalCaptureLabel(metadata.captured_at, metadata.timezone),
+    });
+    analysis = withLocalMealType(withForcedMeal(vision.analysis, forceMeal), metadata.captured_at, metadata.timezone);
     attempts = vision.attempts;
   } catch (error) {
     if (error instanceof VisionFailed) {
@@ -932,13 +938,23 @@ export async function analyzeUploadedPhotos(
   const visionPhotos = [...context, ...fresh];
   const config = visionConfigFromEnv(env);
   const groupForce = visionPhotos.some((photo) => photo.metadata.force_meal === true);
+  const loggedFoods = await loggedFoodsOnDates(
+    db,
+    userId,
+    [...new Set(visionPhotos.map((photo) => photo.metadata.local_date))],
+  );
+  const hintPhoto = fresh[0] ?? visionPhotos[0];
   let grouped;
   try {
     grouped = await analyzeMealGroupVision(
       deps.fetch,
       config,
       visionPhotos.map((photo) => photo.bytes),
-      { forceMeal: groupForce },
+      {
+        forceMeal: groupForce,
+        capturedLocal: hintPhoto ? formatLocalCaptureLabel(hintPhoto.metadata.captured_at, hintPhoto.metadata.timezone) : null,
+        otherMeals: loggedFoods.filter((meal) => meal.id !== candidate?.id).map((meal) => meal.name),
+      },
     );
   } catch (error) {
     if (error instanceof VisionFailed) {
@@ -956,6 +972,7 @@ export async function analyzeUploadedPhotos(
   const outcomeFor = new Map<number, "meal" | "attached" | "not_meal" | "duplicate">();
   const mealsTouched = new Set<string>();
   const dates = new Set<string>();
+  const visionByIndex = new Map<number, MealVision>();
   let created = false;
   let reconnect = false;
 
@@ -1047,7 +1064,10 @@ export async function analyzeUploadedPhotos(
   for (const index of grouped.parsed.unassigned) {
     const photo = slots.get(index);
     if (!photo || photo.role !== "new") continue;
-    const single = await analyzeMealVision(deps.fetch, config, photo.bytes, { forceMeal: photo.metadata.force_meal === true });
+    const single = await analyzeMealVision(deps.fetch, config, photo.bytes, {
+      forceMeal: photo.metadata.force_meal === true,
+      capturedLocal: formatLocalCaptureLabel(photo.metadata.captured_at, photo.metadata.timezone),
+    });
     await logAttempts(db, userId, single.attempts, assignPhotoId(photo), now);
     groups.push({ photoIndexes: [index], vision: withForcedMeal(single.analysis, photo.metadata.force_meal === true) });
   }
@@ -1058,8 +1078,11 @@ export async function analyzeUploadedPhotos(
     // A nearby meal is only extended when this group also contains one of its photos. Time alone does not attach.
     const sharesLoggedMeal = Boolean(candidate) && inGroup.some((photo) => photo.role === "context" && photo.existingPhotoId);
     const force = members.some((photo) => photo.metadata.force_meal === true);
-    const vision = withForcedMeal(group.vision, force);
+    const clock = members[0];
+    let vision = withForcedMeal(group.vision, force);
+    if (clock) vision = withLocalMealType(vision, clock.metadata.captured_at, clock.metadata.timezone);
     group.vision = vision;
+    for (const photo of members) visionByIndex.set(photo.index, vision);
     if (!isConfirmedMeal(vision, force)) {
       for (const photo of members) {
         await storePhoto(photo, "analyzed_non_meal", false, vision, null);
@@ -1067,6 +1090,21 @@ export async function analyzeUploadedPhotos(
         outcomeFor.set(photo.index, "not_meal");
       }
       continue;
+    }
+    const guard = foodsFromOtherMeals(
+      vision.items.map((item) => item.name),
+      sharesLoggedMeal && candidate ? (loggedFoods.find((meal) => meal.id === candidate.id)?.itemNames ?? []) : [],
+      loggedFoods.filter((meal) => meal.id !== candidate?.id),
+    );
+    const keptItems = vision.items.filter((_, index) => guard.keep[index] !== false);
+    if (vision.items.length > 0 && keptItems.length === 0 && guard.attachMealId) {
+      await attachFresh(members, guard.attachMealId, vision, "attached");
+      continue;
+    }
+    if (keptItems.length > 0 && keptItems.length < vision.items.length) {
+      vision = { ...vision, items: keptItems };
+      group.vision = vision;
+      for (const photo of members) visionByIndex.set(photo.index, vision);
     }
     const items = vision.items.length > 0 ? vision.items : [placeholderItem(vision)];
     if (candidate && sharesLoggedMeal) {
@@ -1220,14 +1258,47 @@ export async function analyzeUploadedPhotos(
       meal: meal ?? null,
       meals,
       same_meal: grouped.parsed.sameMeal,
-      groups: incoming.map((entry) => ({
-        photo_indexes: [entry.index],
-        meal_id: mealIdFor.get(entry.index) ?? entry.duplicateMealId ?? (entry.role === "context" ? candidate?.id ?? null : null),
-        outcome: outcomeFor.get(entry.index) ?? (entry.role === "context" ? "attached" : "not_meal"),
-      })),
+      groups: incoming.map((entry) => {
+        const seen = visionByIndex.get(entry.index);
+        return {
+          photo_indexes: [entry.index],
+          meal_id: mealIdFor.get(entry.index) ?? entry.duplicateMealId ?? (entry.role === "context" ? candidate?.id ?? null : null),
+          outcome: outcomeFor.get(entry.index) ?? (entry.role === "context" ? "attached" : "not_meal"),
+          ...(seen ? { estimate: publishedEstimate(seen) } : {}),
+        };
+      }),
       ...(reconnect ? { google_reconnect_required: true } : {}),
     },
   };
+}
+
+function withLocalMealType(analysis: MealVision, capturedAt: string, timeZone: string): MealVision {
+  return {
+    ...analysis,
+    suggested_meal_type: mealTypeForCapture(capturedAt, timeZone, analysis.suggested_meal_type),
+  };
+}
+
+async function loggedFoodsOnDates(db: D1Database, userId: string, dates: readonly string[]) {
+  const byId = new Map<string, { id: string; name: string; itemNames: string[] }>();
+  for (const date of dates) {
+    if (!date) continue;
+    const rows = await db
+      .prepare(
+        `SELECT m.id, m.name, i.name AS item_name
+         FROM meals m
+         LEFT JOIN meal_items i ON i.meal_id = m.id AND i.deleted_at IS NULL
+         WHERE m.user_id = ? AND m.deleted_at IS NULL AND m.local_date = ?`,
+      )
+      .bind(userId, date)
+      .all<{ id: string; name: string; item_name: string | null }>();
+    for (const row of rows.results) {
+      const meal = byId.get(row.id) ?? { id: row.id, name: row.name, itemNames: [] as string[] };
+      if (row.item_name && !meal.itemNames.includes(row.item_name)) meal.itemNames.push(row.item_name);
+      byId.set(row.id, meal);
+    }
+  }
+  return [...byId.values()];
 }
 
 async function replaceAiEstimate(

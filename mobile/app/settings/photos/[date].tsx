@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import type { PhotoErrorReportRequest } from "@fitlogr/shared";
 import { MealPhoto } from "../../../components/MealPhoto";
@@ -17,6 +17,7 @@ import {
   sameStoredError,
   type EventDebugInput,
 } from "../../../services/debugCopy";
+import { performResetAndRebuild, rebuildSummary } from "../../../services/debugRebuild";
 import { finishDebugUpload, uploadFailureMessage } from "../../../services/debugUpload";
 import { dayHealth, listAuditEntries, type AuditEntry, type DayHealth, type DayWorkout } from "../../../services/engine/auditQuery";
 import { debugLog } from "../../../services/engine/debugLog";
@@ -201,6 +202,43 @@ export default function PhotoDayScreen() {
     }
   }
 
+  function confirmRebuild() {
+    if (!date || busyKey) return;
+    Alert.alert(
+      "Reset and Rebuild",
+      "This removes meals, workouts, and photo results for this day on this phone and on fitlogr, then scans the photos and Apple Health again.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Reset and Rebuild", style: "destructive", onPress: () => void runRebuild() },
+      ],
+    );
+  }
+
+  async function runRebuild() {
+    if (!date || uploading.current) return;
+    uploading.current = true;
+    setBusyKey("rebuild");
+    setUploadErrors((prev) => ({ ...prev, rebuild: "" }));
+    setUploadNotes((prev) => ({ ...prev, rebuild: "" }));
+    try {
+      const result = await performResetAndRebuild(date, (phase) => {
+        setBusyLabel(phase === "resetting" ? "Resetting this day..." : phase === "rescanning" ? "Rescanning photos and workouts..." : "Done");
+      });
+      setUploadNotes((prev) => ({ ...prev, rebuild: rebuildSummary(result) }));
+      store.notifyChange();
+      await load();
+    } catch (error) {
+      setUploadErrors((prev) => ({
+        ...prev,
+        rebuild: error instanceof Error ? error.message : "Could not reset this day.",
+      }));
+    } finally {
+      uploading.current = false;
+      setBusyKey(null);
+      setBusyLabel("Uploading...");
+    }
+  }
+
   async function unexcludeRow(row: AuditEntry) {
     if (analyzingId) return;
     try {
@@ -241,8 +279,19 @@ export default function PhotoDayScreen() {
       >
         <Text style={ui.primaryText}>{busyKey === "day" ? busyLabel : "Upload For Debugging"}</Text>
       </Pressable>
+      <Pressable
+        style={ui.danger}
+        disabled={busyKey !== null || !date}
+        onPress={confirmRebuild}
+        accessibilityRole="button"
+        accessibilityLabel="Reset and Rebuild"
+      >
+        <Text style={ui.dangerText}>{busyKey === "rebuild" ? busyLabel : "Reset and Rebuild"}</Text>
+      </Pressable>
       {uploadNotes.day ? <Text style={ui.body}>{uploadNotes.day}</Text> : null}
+      {uploadNotes.rebuild ? <Text style={ui.body}>{uploadNotes.rebuild}</Text> : null}
       {uploadErrors.day ? <Text style={ui.error}>{uploadErrors.day}</Text> : null}
+      {uploadErrors.rebuild ? <Text style={ui.error}>{uploadErrors.rebuild}</Text> : null}
       {loadError ? <Text style={ui.error}>{loadError}</Text> : null}
       <View style={ui.card}>
         <Text style={ui.cardTitle}>{formatDebugDayCounts(counts)}</Text>

@@ -21,9 +21,9 @@ export interface DroppedMealFrame<T extends MealPhotoStamp> {
 
 /**
  * Drops exact and near-identical frames before a meal estimate.
- * Different angles stay: a dHash only matches within the existing near-duplicate distance,
- * and a burst match is only the 2 second window already used for duplicate suppression.
- * The earliest frame is the one that is kept.
+ * A 2 second gap is a burst only when the photos also look alike, or exactly one side
+ * has no perceptual hash (the same shot copied from another library). Two different
+ * dishes taken a second apart both stay. The earliest frame is the one that is kept.
  */
 export function dedupeMealFrames<T extends MealPhotoStamp>(frames: readonly T[]): {
   kept: T[];
@@ -89,14 +89,15 @@ export function chunkMealCluster<T>(cluster: readonly T[], max: number = PHOTO_L
 
 /**
  * The logged meal whose photos are within an hour of any fresh photo, on the same local date.
- * The closest photo wins. Ties break by meal id so the choice is stable.
+ * When one logged plate is clearly closer in perceptual hash, that meal wins over a nearer clock time.
+ * Otherwise the closest photo wins. Ties break by meal id so the choice is stable.
  */
 export function nearestLoggedMeal<T extends MealPhotoStamp>(
   fresh: readonly T[],
   logged: readonly T[],
 ): { mealId: string; photos: T[] } | null {
   const photosByMeal = new Map<string, T[]>();
-  let best: { mealId: string; gap: number } | null = null;
+  const timeBest = new Map<string, number>();
   for (const photo of logged) {
     if (!photo.mealId) continue;
     const list = photosByMeal.get(photo.mealId) ?? [];
@@ -106,13 +107,47 @@ export function nearestLoggedMeal<T extends MealPhotoStamp>(
       if (candidate.localDate !== photo.localDate) continue;
       const gap = Math.abs(candidate.capturedAtMs - photo.capturedAtMs);
       if (gap > SAME_MEAL_WINDOW_MS) continue;
-      if (!best || gap < best.gap || (gap === best.gap && photo.mealId < best.mealId)) {
-        best = { mealId: photo.mealId, gap };
-      }
+      const previous = timeBest.get(photo.mealId);
+      if (previous === undefined || gap < previous) timeBest.set(photo.mealId, gap);
     }
   }
-  if (!best) return null;
-  return { mealId: best.mealId, photos: photosByMeal.get(best.mealId) ?? [] };
+  const inWindow = [...timeBest.entries()];
+  if (inWindow.length === 0) return null;
+  const plate = closestPlate(fresh, photosByMeal, timeBest);
+  const chosen =
+    plate ??
+    inWindow.sort((left, right) => left[1] - right[1] || left[0].localeCompare(right[0]))[0]?.[0];
+  if (!chosen) return null;
+  return { mealId: chosen, photos: photosByMeal.get(chosen) ?? [] };
+}
+
+function closestPlate<T extends MealPhotoStamp>(
+  fresh: readonly T[],
+  photosByMeal: Map<string, T[]>,
+  timeBest: Map<string, number>,
+): string | null {
+  const distances: { mealId: string; distance: number }[] = [];
+  for (const [mealId, photos] of photosByMeal) {
+    if (!timeBest.has(mealId)) continue;
+    let best: number | null = null;
+    for (const photo of photos) {
+      if (!photo.perceptualHash) continue;
+      for (const candidate of fresh) {
+        if (!candidate.perceptualHash || candidate.localDate !== photo.localDate) continue;
+        const gap = Math.abs(candidate.capturedAtMs - photo.capturedAtMs);
+        if (gap > SAME_MEAL_WINDOW_MS) continue;
+        const distance = hammingDistance(candidate.perceptualHash, photo.perceptualHash);
+        if (best === null || distance < best) best = distance;
+      }
+    }
+    if (best !== null) distances.push({ mealId, distance: best });
+  }
+  distances.sort((left, right) => left.distance - right.distance || left.mealId.localeCompare(right.mealId));
+  const first = distances[0];
+  const second = distances[1];
+  if (!first || first.distance > PHOTO_LIMITS.samePlateDistance) return null;
+  if (second && second.distance - first.distance < 4) return null;
+  return first.mealId;
 }
 
 /** Shown after Analyze Now attaches a photo to a meal that is already on the log. */
@@ -141,9 +176,14 @@ function frameDuplicateReason(left: MealPhotoStamp, right: MealPhotoStamp): Drop
   if (left.assetId && right.assetId && left.assetId === right.assetId) return "same_asset";
   if (left.contentSha256 && right.contentSha256 && left.contentSha256 === right.contentSha256) return "same_sha256";
   const gap = Math.abs(left.capturedAtMs - right.capturedAtMs);
-  if (left.perceptualHash && right.perceptualHash && gap <= PHOTO_LIMITS.nearDuplicateWindowMs) {
-    if (hammingDistance(left.perceptualHash, right.perceptualHash) <= PHOTO_LIMITS.nearDuplicateDistance) return "near_dhash";
+  const leftHash = left.perceptualHash;
+  const rightHash = right.perceptualHash;
+  if (leftHash && rightHash && gap <= PHOTO_LIMITS.nearDuplicateWindowMs) {
+    const distance = hammingDistance(leftHash, rightHash);
+    if (distance <= PHOTO_LIMITS.nearDuplicateDistance) return "near_dhash";
+    if (gap <= PHOTO_LIMITS.sameMomentMs && distance <= PHOTO_LIMITS.burstHashDistance) return "burst";
+    return null;
   }
-  if (Number.isFinite(gap) && gap <= PHOTO_LIMITS.sameMomentMs) return "burst";
+  if (Number.isFinite(gap) && gap <= PHOTO_LIMITS.sameMomentMs && Boolean(leftHash) !== Boolean(rightHash)) return "burst";
   return null;
 }

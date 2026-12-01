@@ -228,6 +228,18 @@ function togglePrivateVar(uri: string): string | null {
   return null;
 }
 
+/** Absolute file URIs to try for a stored meal thumb, including `meal-thumbs/...` under Documents. */
+export function storedPhotoReadAttempts(sources: readonly (string | null | undefined)[], documentDirectory: string | null): string[] {
+  const attempts: string[] = [];
+  for (const source of sources) {
+    if (typeof source !== "string" || source.length === 0) continue;
+    for (const uri of fileAttempts(source, documentDirectory)) {
+      if (!attempts.includes(uri)) attempts.push(uri);
+    }
+  }
+  return attempts;
+}
+
 function fileAttempts(stored: string, documentDirectory: string | null): string[] {
   const attempts: string[] = [];
   const push = (uri: string | null | undefined) => {

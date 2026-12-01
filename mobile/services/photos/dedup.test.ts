@@ -106,6 +106,15 @@ describe("findLocalDuplicate (manual-pick <-> autoscan dedup)", () => {
       reason: "same_moment_meal",
       preserveExistingRow: false,
     });
+
+    const distinct = await findLocalDuplicate(db as never, {
+      assetId: "ph://kiwi",
+      sha256: "d".repeat(64),
+      dhash: "ffffffffffffffff",
+      capturedAt: "2026-11-29T19:41:11.000Z",
+      localDate: "2026-11-29",
+    });
+    expect(distinct).toBeNull();
   });
 
   it("prevents manual re-pick (forceMeal) from duplicating an already-logged autoscan meal, while still allowing Analyze Now on not_sent photos", async () => {

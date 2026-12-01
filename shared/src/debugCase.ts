@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 /** How long a debug upload stays on fitlogr.com before a later write purges it. */
 export const DEBUG_CASE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -23,3 +25,9 @@ export const DEBUG_CASE_LIMITS = {
 export function debugCaseReference(user: string, localDate: string, caseId: string): string {
   return `${user}:${localDate}:${caseId}`;
 }
+
+/** Hard-reset one local calendar day so those photos can be analyzed again. */
+export const ResetDayRequestSchema = z.object({
+  local_date: z.iso.date(),
+});
+export type ResetDayRequest = z.infer<typeof ResetDayRequestSchema>;

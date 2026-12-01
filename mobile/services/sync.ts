@@ -34,14 +34,21 @@ export async function queueWeight(db: SQLiteDatabase, localDate: string, weightK
   });
 }
 
-export async function queueMeal(db: SQLiteDatabase, meal: MealRecord, pendingCreate: boolean): Promise<void> {
+export async function queueMeal(
+  db: SQLiteDatabase,
+  meal: MealRecord,
+  pendingCreate: boolean,
+  edit?: { userEdited?: boolean; baseUpdatedAt?: string | null },
+): Promise<void> {
   const body = {
     ...(pendingCreate ? { id: meal.id } : {}),
     name: meal.name,
-    meal_type: "meal",
+    meal_type: meal.mealType ?? "meal",
     eaten_at: meal.eatenAt,
     local_date: meal.localDate,
     timezone: deviceTimeZone(),
+    ...(edit?.userEdited ? { user_edited: true } : {}),
+    ...(edit?.baseUpdatedAt ? { base_updated_at: edit.baseUpdatedAt } : {}),
     items: (meal.items && meal.items.length > 0 ? meal.items : [fallbackItem(meal)]).map((item) => ({
       id: item.id,
       name: item.name,

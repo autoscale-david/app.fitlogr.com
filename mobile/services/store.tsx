@@ -117,7 +117,7 @@ interface Store {
   syncApplePhotosNow: () => Promise<string>;
   disconnectApplePhotos: () => Promise<void>;
   readMeal: (id: string) => Promise<(MealRecord & { pendingCreate: boolean }) | null>;
-  saveMeal: (meal: MealRecord, pendingCreate: boolean) => Promise<void>;
+  saveMeal: (meal: MealRecord, pendingCreate: boolean, edit?: { userEdited?: boolean; baseUpdatedAt?: string | null }) => Promise<void>;
   deleteMeal: (id: string, pendingCreate: boolean, photoId?: string | null) => Promise<void>;
   logWeight: (localDate: string, weightKg: number) => Promise<void>;
   acceptPhotoConsent: () => Promise<void>;
@@ -648,11 +648,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (!db) throw new Error("Database is not open");
         return readMeal(db, id);
       },
-      saveMeal: async (meal, pendingCreate) => {
+      saveMeal: async (meal, pendingCreate, edit) => {
         if (!db) return;
         await writeMeal(db, meal, mode === "account" && pendingCreate);
         if (mode === "account") {
-          await queueMeal(db, meal, pendingCreate);
+          await queueMeal(db, meal, pendingCreate, edit);
           await refreshPending(db);
           void sync(db, true);
         }

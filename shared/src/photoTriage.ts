@@ -150,7 +150,7 @@ export const PHOTO_TRIAGE_POLICY: PhotoTriagePolicy = {
 
 export function triage(labels: readonly TriageLabel[], policy: PhotoTriagePolicy = PHOTO_TRIAGE_POLICY): { verdict: TriageVerdict; matched: string[] } {
   const food = matching(labels, policy.foodLabels, policy.foodKeywords);
-  const workout = matching(labels, policy.workoutLabels, policy.workoutKeywords);
+  const workout = matching(labels, policy.workoutLabels, policy.workoutKeywords, "token");
   const foodHit = food.find((label) => label.confidence >= policy.foodThreshold);
   if (foodHit) return { verdict: "food", matched: [foodHit.id] };
   const workoutHit = workout.find((label) => label.confidence >= policy.workoutThreshold);
@@ -177,11 +177,22 @@ export function sendsForAnalysis(verdict: TriageVerdict, policy: PhotoTriagePoli
   return verdict === "uncertain" && policy.sendUncertain;
 }
 
-function matching(labels: readonly TriageLabel[], exact: readonly string[], keywords: readonly string[]): TriageLabel[] {
+function matching(
+  labels: readonly TriageLabel[],
+  exact: readonly string[],
+  keywords: readonly string[],
+  keywordMode: "substring" | "token" = "substring",
+): TriageLabel[] {
   const exactSet = new Set(exact.map((item) => item.toLowerCase()));
   return labels.filter((label) => {
     const id = label.id.toLowerCase();
     if (exactSet.has(id)) return true;
-    return keywords.some((word) => id.includes(word));
+    return keywords.some((word) => keywordHit(id, word, keywordMode));
   });
+}
+
+function keywordHit(id: string, word: string, mode: "substring" | "token"): boolean {
+  if (mode === "substring") return id.includes(word);
+  if (id === word) return true;
+  return id.split(/[^a-z0-9]+/).includes(word);
 }

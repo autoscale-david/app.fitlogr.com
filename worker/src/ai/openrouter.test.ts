@@ -166,6 +166,20 @@ describe("openrouter vision", () => {
     expect(plain.messages[0].content[0].text).not.toContain("The person asked to analyze this photo again");
   });
 
+  it("tells the model the local capture time, other logged meals, and net-carb confidence", () => {
+    const prompt = composeVisionPrompt(2, false, {
+      capturedLocal: "7:07 PM (America/Los_Angeles)",
+      otherMeals: ["Fried egg with rice"],
+    });
+    expect(prompt).toContain("7:07 PM (America/Los_Angeles)");
+    expect(prompt).toContain("never from UTC");
+    expect(prompt).toContain("Fried egg with rice");
+    expect(prompt).toContain("must not be folded");
+    expect(prompt).toContain("net carbs");
+    expect(prompt).toContain("0.65");
+    expect(prompt).toContain("typical profile");
+  });
+
   it("accepts a console workout and an ignore photo", async () => {
     const payloads = [
       {

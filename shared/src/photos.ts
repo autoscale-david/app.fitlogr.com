@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { MealItemInputSchema, MealPatchSchema, MealSchema, MealTypeSchema } from "./schemas/meals";
 import { atwaterCalories, sumMacros, type MacroTotals } from "./nutrition";
+import { reconcilePackagedVision } from "./packagedFood";
 
 /** 64-bit difference-hash length, stored as 16 lowercase hex characters. */
 export const DHashSchema = z.string().regex(/^[a-f0-9]{16}$/);
@@ -18,8 +19,15 @@ export const PHOTO_LIMITS = {
   nearDuplicateDistance: 8,
   /** A perceptual match only counts as the same meal when the two photos were taken this close together. */
   nearDuplicateWindowMs: 15 * 60 * 1000,
-  /** Two photos captured this close together are one moment (a burst, or the same photo from another source). */
+  /** Two photos captured this close together can be one burst only when they also look alike. */
   sameMomentMs: 2000,
+  /**
+   * Hamming distance for a 2 second burst. Near-identical crops of one object still collapse.
+   * A different dish taken a second later is farther than this and stays.
+   */
+  burstHashDistance: 16,
+  /** A logged plate this close to the new photo is preferred over a merely closer clock time. */
+  samePlateDistance: 18,
   /** Distinct food photos taken this close together on the same local date are candidates for one meal. */
   sameMealWindowMs: 60 * 60 * 1000,
   /** Most photos sent in one multi-image meal estimate. */
@@ -267,6 +275,8 @@ export const AnalyzePhotoGroupAssignmentSchema = z.object({
   photo_indexes: z.array(z.number().int().nonnegative()),
   meal_id: z.string().nullable(),
   outcome: z.enum(["meal", "attached", "not_meal", "duplicate"]),
+  /** This photo's own estimate. Absent on older responses, which only have the top-level estimate. */
+  estimate: PhotoEstimateSchema.optional(),
 });
 export type AnalyzePhotoGroupAssignment = z.infer<typeof AnalyzePhotoGroupAssignmentSchema>;
 
@@ -609,6 +619,7 @@ function normalizeVision(input: unknown): unknown {
       record.items = [];
     }
   }
+  reconcilePackagedVision(record);
   return record;
 }
 

@@ -1,5 +1,5 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import { localDateISO, startOfLocalDay } from "../dates";
+import { localDateISO, parseLocalDate, startOfLocalDay } from "../dates";
 import { readRuntimeDiagnostics } from "../diagnostics";
 import { isExpoGo } from "../expoGo";
 import { readSetting, writeSetting } from "../db";
@@ -34,6 +34,12 @@ export async function runPhotoPipeline(
     signal?: AbortSignal;
     onProgress?: (counts: PipelineCounts) => void;
     onMeal?: () => void;
+    /** Only photos whose local capture date is this `YYYY-MM-DD`. */
+    onlyLocalDate?: string;
+    /** Ignore a previous rate-limit watermark. */
+    ignoreResume?: boolean;
+    /** Send finished photos through analysis again. */
+    forceReanalyze?: boolean;
   },
 ): Promise<PhotoPassResult> {
   const started = Date.now();
@@ -115,7 +121,8 @@ export async function runPhotoPipeline(
   }
 
   const days = options.calendarDays ?? (await historyDays(db, options.days));
-  const since = startOfLocalDay(new Date(), Math.max(1, days) - 1);
+  const onlyDate = options.onlyLocalDate && /^\d{4}-\d{2}-\d{2}$/.test(options.onlyLocalDate) ? options.onlyLocalDate : null;
+  const since = onlyDate ? parseLocalDate(onlyDate).getTime() : startOfLocalDay(new Date(), Math.max(1, days) - 1);
   const sinceLocalDate = localDateISO(new Date(since));
   const discovered: PipelinePhoto[] = [];
   try {
@@ -131,16 +138,20 @@ export async function runPhotoPipeline(
       detail: { trigger, sinceLocalDate, error: error instanceof Error ? error.message : String(error), found: discovered.length },
     });
   }
-  const rows = await loadAuditMap(db, discovered.map((photo) => photo.id));
+  const scoped = onlyDate
+    ? discovered.filter((photo) => localDateISO(new Date(photo.capturedAtMs)) === onlyDate)
+    : discovered;
+  const rows = await loadAuditMap(db, scoped.map((photo) => photo.id));
   const before = new Map([...rows].map(([id, row]) => [id, JSON.stringify(row)]));
-  const resumeRaw = await readSetting(db, RESUME_AT_KEY);
+  const resumeRaw = options.ignoreResume ? null : await readSetting(db, RESUME_AT_KEY);
   const resumeAtMs = resumeRaw ? Number(resumeRaw) : null;
   const thumbs = new Map<string, string>();
   const live: PipelineCounts = { checked: 0, lookLikeFood: 0, analysed: 0, waiting: 0, errors: 0, meals: 0 };
   const report = () => options.onProgress?.({ ...live });
   const result = await runPipeline({
-    discovered,
+    discovered: scoped,
     rows,
+    forceReanalyze: options.forceReanalyze === true,
     nowMs: Date.now(),
     budgetMs: options.budgetMs,
     resumeAtMs: Number.isFinite(resumeAtMs) ? resumeAtMs : null,
@@ -232,12 +243,12 @@ export async function runPhotoPipeline(
   options.onProgress?.(result.counts);
   await debugLog(db, {
     area: "scan",
-    message: `Photo scan finished (${trigger}, since ${sinceLocalDate}): ${discovered.length} found · ${pipelineMessage(result.counts)} · ${result.counts.meals} meals`,
+    message: `Photo scan finished (${trigger}, since ${sinceLocalDate}): ${scoped.length} found · ${pipelineMessage(result.counts)} · ${result.counts.meals} meals`,
     detail: {
       trigger,
       days,
       sinceLocalDate,
-      discovered: discovered.length,
+      discovered: scoped.length,
       counts: result.counts,
       stoppedForBudget: result.stoppedForBudget,
       resumeAtMs: result.resumeAtMs,

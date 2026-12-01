@@ -22,20 +22,12 @@ import { deviceTimeZone, localDateISO } from "../dates";
 import { readMeal, readSetting, writeServerMeal, writeSetting, type MealItemRecord } from "../db";
 import { persistDisplayUri } from "../engine/thumbs";
 import { isDurablePhotoUri, resolveStoredPhotoUri } from "./displayUri";
+import { SCAN_STATUS_ON_CONFLICT, buildStoredEstimate, photoVisionEstimate, type StoredPhotoEstimate } from "./storedEstimate";
 import type { PreparedMealImage } from "./prepare";
 
 export type ImportKind = "meal" | "not_meal" | "duplicate" | "skipped" | "offline" | "rate_limited" | "consent" | "error";
 
-export interface StoredPhotoEstimate {
-  name?: string;
-  kcal?: number;
-  protein_g?: number;
-  carbs_g?: number;
-  fat_g?: number;
-  items?: { name: string; kcal: number }[];
-  reason?: string;
-  confidence?: number;
-}
+export type { StoredPhotoEstimate } from "./storedEstimate";
 
 export interface ImportResult {
   kind: ImportKind;
@@ -346,23 +338,6 @@ export async function importPreparedPhoto(
   }
 }
 
-function buildStoredEstimate(analyzed: AnalyzePhotoResponse, meal: Meal | null | undefined = analyzed.meal): StoredPhotoEstimate | null {
-  const est = analyzed.estimate;
-  if (!meal && !est) return null;
-  const mealItems = meal?.items
-    ?.filter((item) => !item.deleted_at)
-    .map((item) => ({ name: item.name, kcal: item.calories_kcal }));
-  return {
-    name: meal?.name,
-    kcal: meal?.calories_kcal ?? est?.kcal,
-    protein_g: meal?.protein_g,
-    carbs_g: meal?.carbs_g,
-    fat_g: meal?.fat_g,
-    items: mealItems && mealItems.length > 0 ? mealItems : est?.items,
-    reason: est?.reason,
-    confidence: est?.confidence,
-  };
-}
 
 /** "fitlogr can analyze more photos in about 4 minutes." / "...in about 3 hours." */
 export function rateLimitMessage(seconds: number): string {
@@ -426,7 +401,7 @@ async function remember(
        perceptual_hash = COALESCE(excluded.perceptual_hash, local_media_assets.perceptual_hash),
        captured_at = COALESCE(excluded.captured_at, local_media_assets.captured_at),
        capture_date = COALESCE(excluded.capture_date, local_media_assets.capture_date),
-       scan_status = excluded.scan_status,
+       scan_status = ${SCAN_STATUS_ON_CONFLICT},
        remote_photo_id = COALESCE(excluded.remote_photo_id, local_media_assets.remote_photo_id),
        meal_id = COALESCE(excluded.meal_id, local_media_assets.meal_id),
        ai_classification = COALESCE(excluded.ai_classification, local_media_assets.ai_classification),
@@ -731,6 +706,8 @@ async function persistGroupedMeals(db: SQLiteDatabase, analyzed: AnalyzePhotoRes
     const remote = remoteIdFor(analyzed, photo);
     const mealId = assigned.outcome === "not_meal" ? null : assigned.mealId;
     const meal = mealId ? mealById(analyzed, mealId) : null;
+    const own = index >= 0 ? photoVisionEstimate(analyzed, index) : undefined;
+    const estimate = buildStoredEstimate(analyzed, meal, index >= 0 ? index : undefined);
     await remember(db, {
       assetId: photo.assetId,
       image: photo.image,
@@ -739,9 +716,9 @@ async function persistGroupedMeals(db: SQLiteDatabase, analyzed: AnalyzePhotoRes
       status: assigned.outcome === "not_meal" ? "ignore" : assigned.outcome === "duplicate" ? "duplicate" : "meal",
       photoId: remote,
       mealId,
-      classification: assigned.outcome === "not_meal" ? (analyzed.classification ?? "ignore") : "meal",
-      confidence: analyzed.estimate?.confidence ?? null,
-      estimate: buildStoredEstimate(analyzed, meal),
+      classification: assigned.outcome === "not_meal" ? (own?.kind ?? analyzed.classification ?? "ignore") : "meal",
+      confidence: own?.confidence ?? estimate?.confidence ?? null,
+      estimate,
       aiAt: new Date().toISOString(),
     });
   }
@@ -813,18 +790,20 @@ function resultForGroupedPhoto(
   const assigned = assignmentFor(analyzed, index, photo);
   const remote = remoteIdFor(analyzed, photo);
   const meal = assigned.mealId ? mealById(analyzed, assigned.mealId) : null;
+  const own = photoVisionEstimate(analyzed, index);
+  const estimate = buildStoredEstimate(analyzed, meal, index);
   const shared = {
     remotePhotoId: remote,
     mealId: assigned.mealId,
     name: meal?.name,
-    kcal: meal?.calories_kcal,
-    classification: (assigned.outcome === "not_meal" ? analyzed.classification ?? "ignore" : "meal") as ImportResult["classification"],
-    confidence: analyzed.estimate?.confidence ?? null,
-    estimate: buildStoredEstimate(analyzed, meal),
+    kcal: estimate?.kcal ?? meal?.calories_kcal,
+    classification: (assigned.outcome === "not_meal" ? own?.kind ?? analyzed.classification ?? "ignore" : "meal") as ImportResult["classification"],
+    confidence: own?.confidence ?? estimate?.confidence ?? null,
+    estimate,
   };
   if (assigned.outcome === "duplicate") return { kind: "duplicate", message: "That meal photo is already logged.", ...shared };
   if (assigned.outcome === "not_meal") {
-    const workout = analyzed.classification === "workout";
+    const workout = (own?.kind ?? analyzed.classification) === "workout";
     return { kind: "not_meal", message: workout ? "Workout photo recorded." : "That doesn't look like a meal, so it wasn't added.", ...shared };
   }
   const primary = meal?.photo_id && remote && meal.photo_id === remote;

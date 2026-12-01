@@ -1,11 +1,18 @@
-import { DebugCaseCreateSchema, DebugCasePhotoUploadSchema } from "@fitlogr/shared";
+import { DebugCaseCreateSchema, DebugCasePhotoUploadSchema, ResetDayRequestSchema } from "@fitlogr/shared";
 import type { Hono } from "hono";
 import { currentAuth, requireAuth } from "../auth/middleware";
 import { ApiError, readJson, requireDb } from "../http";
 import type { AppEnv } from "../types";
 import { addDebugCasePhoto, createDebugCase, deleteDebugCase, getDebugCase, listDebugCases, readDebugCasePhoto } from "./cases";
+import { resetLocalDay } from "./resetDay";
 
 export function registerDebugCaseRoutes(app: Hono<AppEnv>): void {
+  app.post("/api/debug/reset-day", requireAuth(), async (c) => {
+    const body = await readJson(c.req.raw, ResetDayRequestSchema);
+    const reset = await resetLocalDay(requireDb(c.env.DB), currentAuth(c.get("auth")).userId, body, c.get("deps").now());
+    return c.json(reset);
+  });
+
   app.post("/api/debug/cases", requireAuth(), async (c) => {
     const body = await readJson(c.req.raw, DebugCaseCreateSchema);
     const created = await createDebugCase(requireDb(c.env.DB), currentAuth(c.get("auth")).userId, body, c.get("deps").now());

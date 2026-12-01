@@ -65,6 +65,32 @@ describe("photo pipeline", () => {
     expect(result.counts.meals).toBe(2);
   });
 
+  it("reanalyzes a finished photo when the day is rebuilt", async () => {
+    const done = meal("done");
+    const rows = new Map<string, PipelineRow>([[done.id, done]]);
+    const analysed: string[] = [];
+    await runPipeline({
+      discovered: [donePhoto(done)],
+      rows,
+      nowMs: Date.UTC(2026, 10, 26, 18),
+      budgetMs: Infinity,
+      resumeAtMs: null,
+      source: "library",
+      classifierId: "stub-pass-all",
+      policyVersion: "pass-all",
+      forceReanalyze: true,
+      classify: async () => ({ labels: [{ id: "food", confidence: 1 }] }),
+      decide: () => ({ verdict: "food", send: true }),
+      analyze: async (item) => {
+        analysed.push(item.id);
+        return { kind: "meal", name: "rebuilt", kcal: 10, mealId: "meal-2", remotePhotoId: "remote-2" };
+      },
+      toLocalDate: () => "2026-11-26",
+      clock: () => 0,
+    });
+    expect(analysed).toEqual(["done"]);
+  });
+
   it("stops on a rate limit, remembers when to resume, and continues afterwards", async () => {
     const photos = [photo("a", 0), photo("b", 1), photo("c", 2)];
     const rows = new Map<string, PipelineRow>();

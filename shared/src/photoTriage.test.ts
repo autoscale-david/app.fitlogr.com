@@ -7,6 +7,14 @@ describe("photo triage", () => {
     expect(triage([{ id: "banana_bread", confidence: 0.2 }]).verdict).toBe("food");
     expect(triage([{ id: "treadmill", confidence: 0.3 }]).verdict).toBe("workout");
     expect(triage([{ id: "exercise_machine", confidence: 0.3 }]).verdict).toBe("workout");
+    expect(triage([{ id: "chopsticks", confidence: 0.4 }]).verdict).toBe("food");
+  });
+
+  it("does not send a screenshot as a workout, and still sends a screen", () => {
+    const shot = triage([{ id: "screenshot", confidence: 0.89 }]);
+    expect(shot.verdict).not.toBe("workout");
+    expect(sendsForAnalysis(shot.verdict)).toBe(false);
+    expect(triage([{ id: "screen", confidence: 0.89 }]).verdict).toBe("workout");
   });
 
   it("sends takeout box + drink photos labeled with tableware, utensil, cup, and container cues", () => {

@@ -120,6 +120,8 @@ export interface PipelineInput {
   analyzeCluster?: (items: { photo: PipelinePhoto; row: PipelineRow }[]) => Promise<ClusterAnalysis>;
   toLocalDate?: (ms: number) => string;
   clock?: () => number;
+  /** Analyze photos again even when a previous pass already finished them. */
+  forceReanalyze?: boolean;
 }
 
 /**
@@ -147,7 +149,7 @@ export async function runPipeline(input: PipelineInput): Promise<PipelineResult>
     }
     checked += 1;
     const existing = input.rows.get(photo.id);
-    if (existing && isFinalAudit(existing, input.policyVersion)) continue;
+    if (existing && isFinalAudit(existing, input.policyVersion) && !input.forceReanalyze) continue;
 
     if (
       existing &&

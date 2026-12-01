@@ -1,5 +1,5 @@
-import type { Meal, MealItem, MealItemInput, MealPatch, MealWrite } from "@fitlogr/shared";
-import { sumMacros } from "@fitlogr/shared";
+import type { Meal, MealItem, MealItemInput, MealPatch, MealWrite, MealWriteSnapshot } from "@fitlogr/shared";
+import { decideClientMealWrite, sumMacros } from "@fitlogr/shared";
 import { ApiError } from "../http";
 import { nowIso, uuidv7 } from "../ids";
 import { flag } from "./rows";
@@ -76,6 +76,24 @@ export async function saveMeal(db: D1Database, userId: string, input: MealWrite,
   if (existing && existing.user_id !== userId) throw new ApiError(409, "CONFLICT", "Meal id is not available");
   const totals = sumMacros(input.items);
   const mealType = input.meal_type ?? "meal";
+  if (existing) {
+    let current: Meal | null = null;
+    try {
+      current = await getMeal(db, userId, id);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 404) throw error;
+    }
+    if (current && !current.deleted_at) {
+      const decision = decideClientMealWrite(snapshotFromMeal(current), {
+        name: input.name,
+        eatenAt: input.eaten_at,
+        items: input.items,
+        userEdited: input.user_edited === true,
+        baseUpdatedAt: input.base_updated_at ?? null,
+      });
+      if (decision === "preserve") return current;
+    }
+  }
   if (!existing) {
     await db
       .prepare(
@@ -136,10 +154,18 @@ export async function saveMeal(db: D1Database, userId: string, input: MealWrite,
 
 export async function patchMeal(db: D1Database, userId: string, mealId: string, patch: MealPatch, now: Date): Promise<Meal> {
   const current = await getMeal(db, userId, mealId);
+  const items = patch.items ?? current.items.filter((item) => !item.deleted_at).map(itemToInput);
+  const decision = decideClientMealWrite(snapshotFromMeal(current), {
+    name: patch.name ?? current.name,
+    eatenAt: patch.eaten_at ?? current.eaten_at,
+    items,
+    userEdited: patch.user_edited === true,
+    baseUpdatedAt: patch.base_updated_at ?? null,
+  });
+  if (decision === "preserve") return current;
   const stamp = nowIso(now);
   const nextDate = patch.local_date ?? current.local_date;
   const nextTimezone = patch.timezone ?? current.timezone;
-  const items = patch.items ?? current.items.filter((item) => !item.deleted_at).map(itemToInput);
   const totals = sumMacros(items);
   await db
     .prepare(
@@ -340,6 +366,23 @@ function toItem(row: ItemRow): MealItem {
     created_at: row.created_at,
     updated_at: row.updated_at,
     deleted_at: row.deleted_at,
+  };
+}
+
+function snapshotFromMeal(meal: Meal): MealWriteSnapshot {
+  return {
+    name: meal.name,
+    eatenAt: meal.eaten_at,
+    updatedAt: meal.updated_at,
+    items: meal.items.filter((item) => !item.deleted_at).map((item) => ({
+      id: item.id,
+      name: item.name,
+      quantity: item.quantity,
+      calories_kcal: item.calories_kcal,
+      protein_g: item.protein_g,
+      carbs_g: item.carbs_g,
+      fat_g: item.fat_g,
+    })),
   };
 }
 

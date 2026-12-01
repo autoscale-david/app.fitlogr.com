@@ -169,6 +169,7 @@ export type {
   PickerImportSummary,
   PickerSession,
   PickerStatus,
+  PhotoEstimate,
   PhotoReference,
   PhotoSource,
   PhotoStatus,
@@ -185,8 +186,14 @@ export {
   nearestLoggedMeal,
 } from "./mealGroups";
 export type { DroppedMealFrame, MealPhotoStamp } from "./mealGroups";
-export { DEBUG_CASE_LIMITS, DEBUG_CASE_SCOPES, DEBUG_CASE_TTL_MS, debugCaseReference } from "./debugCase";
-export type { DebugCaseScope } from "./debugCase";
+export { DEBUG_CASE_LIMITS, DEBUG_CASE_SCOPES, DEBUG_CASE_TTL_MS, ResetDayRequestSchema, debugCaseReference } from "./debugCase";
+export type { DebugCaseScope, ResetDayRequest } from "./debugCase";
+export { formatLocalCaptureLabel, localHourInTimeZone, mealTypeForCapture, mealTypeForLocalHour } from "./mealType";
+export { decideClientMealWrite, mealContentMatches, mealFormSnapshot } from "./mealWrite";
+export type { ClientMealWrite, IncomingMealWrite, MealContent, MealWriteSnapshot } from "./mealWrite";
+export { foodsFromOtherMeals, significantFoodTokens } from "./mealOverlap";
+export type { ForeignFoodGuard, LoggedFoodMeal } from "./mealOverlap";
+export { TYPICAL_PROFILE_CONFIDENCE, isTypicalProfile, netCarbGrams, reconcilePackagedVision } from "./packagedFood";
 export { alertsForPass } from "./logAlerts";
 export type { AlertMeal, LogAlert } from "./logAlerts";
 export { PHOTO_TRIAGE_POLICY, sendsForAnalysis, triage } from "./photoTriage";

@@ -9,6 +9,7 @@ import {
   applyMacroSplit,
   formatKcal,
   fractionsFromGrams,
+  mealFormSnapshot,
   rollupMealTotals,
   round1,
   scaledGrams,
@@ -77,6 +78,9 @@ export default function MealScreen() {
   const [activeSwipeId, setActiveSwipeId] = useState<string | null>(null);
   const dragCount = useRef(0);
   const swipeCount = useRef(0);
+  const formBaseline = useRef("");
+  const serverUpdatedAt = useRef<string | null>(null);
+  const loadedMealType = useRef<string | undefined>(undefined);
   const { refreshControl } = useScreenRefresh();
 
   useEffect(() => {
@@ -86,8 +90,12 @@ export default function MealScreen() {
       if (cancelled || !meal) return;
       await primeMealPhotos([meal]).catch(() => undefined);
       if (cancelled) return;
+      const drafts = draftsForMeal(meal, mealId);
+      formBaseline.current = mealFormSnapshot(meal.name, committedFoods(drafts));
+      serverUpdatedAt.current = meal.updatedAt ?? null;
+      loadedMealType.current = meal.mealType;
       setName(meal.name);
-      setItems(draftsForMeal(meal, mealId));
+      setItems(drafts);
       setPhotoId(meal.photoId ?? null);
       setPhotoIds(meal.photoIds?.length ? meal.photoIds : meal.photoId ? [meal.photoId] : []);
       setPhotoUrls(meal.photoUrls ?? []);
@@ -143,6 +151,10 @@ export default function MealScreen() {
 
   async function save() {
     if (!canSave || (!creating && !mealId)) return;
+    if (!creating && mealFormSnapshot(name, committedFoods(items)) === formBaseline.current) {
+      router.back();
+      return;
+    }
     setSaving(true);
     const mealItems: MealItemRecord[] = [];
     for (const item of items) {
@@ -170,11 +182,15 @@ export default function MealScreen() {
       carbsG: rolled.carbsG,
       fatG: rolled.fatG,
       badge: "edited",
+      mealType: loadedMealType.current,
       photoId,
       items: mealItems,
     };
     try {
-      await store.saveMeal(meal, pendingCreate || creating);
+      await store.saveMeal(meal, pendingCreate || creating, {
+        userEdited: true,
+        baseUpdatedAt: serverUpdatedAt.current,
+      });
       router.back();
     } catch (error) {
       setSaving(false);
@@ -404,6 +420,18 @@ function temporaryId(): string {
 function itemIdForMeal(mealId: string): string {
   const candidate = `${mealId}-item`;
   return ITEM_ID.test(candidate) ? candidate : temporaryId();
+}
+
+function committedFoods(drafts: FoodDraft[]) {
+  return drafts.map((item) => ({
+    id: item.id,
+    name: (item.name.trim() || "Food").slice(0, 120),
+    quantity: clampQuantity(item.quantity),
+    caloriesKcal: round1(clamp(item.caloriesKcal, 0, 20000)),
+    proteinG: round1(clamp(item.proteinG, 0, 2000)),
+    carbsG: round1(clamp(item.carbsG, 0, 2000)),
+    fatG: round1(clamp(item.fatG, 0, 2000)),
+  }));
 }
 
 function clamp(value: number, min: number, max: number): number {

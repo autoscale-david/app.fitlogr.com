@@ -136,6 +136,8 @@ export function storedDebugPhoto(row: StoredDebugPhoto, localDate: string): Debu
       capturedAt: row.capturedAt ?? null,
       error: row.error ?? null,
       fallbackUri: row.uri || row.thumbUri || null,
+      uri: row.uri ?? null,
+      thumbUri: row.thumbUri ?? null,
     },
   };
 }
@@ -249,5 +251,7 @@ export function todayLocalDate(): string {
 function publicMetadata(metadata: Record<string, unknown>): Record<string, unknown> {
   const copy = { ...metadata };
   delete copy.fallbackUri;
+  delete copy.uri;
+  delete copy.thumbUri;
   return copy;
 }

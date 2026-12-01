@@ -69,23 +69,37 @@ describe("exact frames before a group estimate", () => {
       contentSha256: "b".repeat(64),
       perceptualHash: "0000000000000001",
     });
-    const burst = stamp("burst", 0.02, "2026-11-29", {
-      assetId: "ph://burst",
+    const kiwi = stamp("kiwi", 0.02, "2026-11-29", {
+      assetId: "ph://kiwi",
       contentSha256: "c".repeat(64),
       perceptualHash: "ffffffffffffffff",
+    });
+    const mailer = stamp("mailer", 0.01, "2026-11-29", {
+      assetId: "ph://mailer",
+      contentSha256: "e".repeat(64),
+      perceptualHash: "00000000000003ff",
     });
     const overhead = stamp("overhead", 4, "2026-11-29", {
       assetId: "ph://overhead",
       contentSha256: "d".repeat(64),
-      perceptualHash: "ffffffffffffffff",
+      perceptualHash: "0f0f0f0f0f0f0f0f",
     });
-    const { kept, dropped } = dedupeMealFrames([overhead, burst, near, sameFile, eye]);
-    expect(kept.map((photo) => photo.id)).toEqual(["eye", "overhead"]);
+    const { kept, dropped } = dedupeMealFrames([overhead, kiwi, mailer, near, sameFile, eye]);
+    expect(kept.map((photo) => photo.id)).toEqual(["eye", "kiwi", "overhead"]);
     expect(dropped.map((item) => [item.frame.id, item.reason, item.matchedId])).toEqual([
-      ["burst", "burst", "eye"],
+      ["mailer", "burst", "eye"],
       ["copy", "same_sha256", "eye"],
       ["near", "near_dhash", "eye"],
     ]);
+  });
+
+  it("keeps two different dishes taken a second apart and still drops a hash-less copy", () => {
+    const berries = stamp("berries", 0, "2026-11-29", { perceptualHash: "0000000000000000", contentSha256: "a".repeat(64) });
+    const kiwi = stamp("kiwi", 1.1 / 60, "2026-11-29", { perceptualHash: "ffffffffffffffff", contentSha256: "b".repeat(64) });
+    const copy = stamp("copy", 0.4 / 60, "2026-11-29", { contentSha256: "c".repeat(64) });
+    const { kept, dropped } = dedupeMealFrames([berries, kiwi, copy]);
+    expect(kept.map((photo) => photo.id)).toEqual(["berries", "kiwi"]);
+    expect(dropped.map((item) => [item.frame.id, item.reason])).toEqual([["copy", "burst"]]);
   });
 
   it("matches a fresh photo to the closest logged meal inside the hour and not past it", () => {
@@ -96,6 +110,16 @@ describe("exact frames before a group estimate", () => {
     expect(nearestLoggedMeal([stamp("second-angle", 20)], logged)?.mealId).toBe("lunch");
     expect(nearestLoggedMeal([stamp("later", 80)], logged)?.mealId).toBe("snack");
     expect(nearestLoggedMeal([stamp("tomorrow", 20, "2026-11-30")], logged)).toBeNull();
+  });
+
+  it("prefers the logged plate that looks like the new photo over a nearer clock time", () => {
+    const fresh = stamp("fresh", 5, "2026-11-29", { perceptualHash: "0000000000000000" });
+    const fries = stamp("fries", 4, "2026-11-29", { mealId: "fries", perceptualHash: "ffffffffffffffff" });
+    const eggs = stamp("eggs", 0, "2026-11-29", { mealId: "eggs", perceptualHash: "0000000000000001" });
+    expect(nearestLoggedMeal([fresh], [fries, eggs])?.mealId).toBe("eggs");
+
+    const farEggs = stamp("far-eggs", 0, "2026-11-29", { mealId: "eggs", perceptualHash: "0f0f0f0f0f0f0f0f" });
+    expect(nearestLoggedMeal([fresh], [fries, farEggs])?.mealId).toBe("fries");
   });
 
   it("matches the 7:22 PM and 7:27 PM izakaya photos in either order", () => {

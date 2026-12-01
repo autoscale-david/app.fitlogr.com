@@ -1,4 +1,5 @@
 import { openDatabaseAsync, type SQLiteDatabase } from "expo-sqlite";
+import { serializeSqliteTransactions } from "./sqliteQueue";
 import {
   addCalendarDays,
   caloriePlanFromApi,
@@ -23,6 +24,7 @@ let openingDatabase: Promise<SQLiteDatabase> | null = null;
 /** One shared connection so the engine and the screen use the same database. */
 export function openFitlogrDatabase(): Promise<SQLiteDatabase> {
   openingDatabase ??= openDatabaseAsync("fitlogr.db").then(async (database) => {
+    serializeSqliteTransactions(database);
     await migrate(database);
     return database;
   });
@@ -68,6 +70,8 @@ export interface MealRecord {
   carbsG: number;
   fatG: number;
   badge: "ai" | "edited";
+  mealType?: string;
+  updatedAt?: string | null;
   photoId?: string | null;
   /** Remote photo ids, primary first. */
   photoIds?: string[];
@@ -723,6 +727,7 @@ export async function readMeal(db: SQLiteDatabase, id: string): Promise<(MealRec
     `SELECT id, local_date as localDate, name, eaten_at as eatenAt, calories_kcal as caloriesKcal,
             protein_g as proteinG, carbs_g as carbsG, fat_g as fatG, badge, photo_id as photoId,
             photo_ids_json as photoIdsJson, photo_urls_json as photoUrlsJson,
+            meal_type as mealType, updated_at as updatedAt,
             pending_create as pendingCreate
      FROM meals WHERE id = ?`,
     id,
@@ -771,7 +776,7 @@ export async function writeMeal(db: SQLiteDatabase, meal: MealRecord, pendingCre
     `INSERT INTO meals (
        id, local_date, name, eaten_at, calories_kcal, protein_g, carbs_g, fat_g, badge,
        meal_type, timezone, is_user_edited, updated_at, pending_create
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'meal', 'UTC', 1, ?, ?)
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UTC', 1, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        local_date = excluded.local_date,
        name = excluded.name,
@@ -781,6 +786,7 @@ export async function writeMeal(db: SQLiteDatabase, meal: MealRecord, pendingCre
        carbs_g = excluded.carbs_g,
        fat_g = excluded.fat_g,
        badge = excluded.badge,
+       meal_type = excluded.meal_type,
        is_user_edited = 1,
        updated_at = excluded.updated_at,
        pending_create = excluded.pending_create`,
@@ -793,6 +799,7 @@ export async function writeMeal(db: SQLiteDatabase, meal: MealRecord, pendingCre
     meal.carbsG,
     meal.fatG,
     meal.badge,
+    meal.mealType ?? "meal",
     updatedAt,
     pendingCreate ? 1 : 0,
   );

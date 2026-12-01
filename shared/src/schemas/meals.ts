@@ -26,6 +26,10 @@ export const MealWriteSchema = z.object({
   local_date: z.iso.date(),
   timezone: z.string().min(1).max(80),
   items: z.array(MealItemInputSchema).min(1).max(30),
+  /** True only when the person changed the meal. An unchanged save omits it. */
+  user_edited: z.boolean().optional(),
+  /** Server `updated_at` the phone loaded before this save. */
+  base_updated_at: z.iso.datetime().optional(),
 });
 export type MealWrite = z.infer<typeof MealWriteSchema>;
 
@@ -37,6 +41,10 @@ export const MealPatchSchema = z
     local_date: z.iso.date().optional(),
     timezone: z.string().min(1).max(80).optional(),
     items: z.array(MealItemInputSchema).min(1).max(30).optional(),
+    /** True only when the person changed the meal. An unchanged save omits it. */
+    user_edited: z.boolean().optional(),
+    /** Server `updated_at` the phone loaded before this save. */
+    base_updated_at: z.iso.datetime().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, { message: "No meal changes" });
 export type MealPatch = z.infer<typeof MealPatchSchema>;
