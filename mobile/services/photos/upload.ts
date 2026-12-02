@@ -121,7 +121,12 @@ export async function importPreparedPhoto(
   try {
     const capturedMs = Date.parse(input.capturedAt);
     if (Number.isFinite(capturedMs)) {
-      const context = await findLoggedMealContext(db, [{ capturedAtMs: capturedMs, localDate: input.localDate, excludeAssetIds: [assetId] }]);
+      const context = await findLoggedMealContext(db, [{
+        capturedAtMs: capturedMs,
+        localDate: input.localDate,
+        excludeAssetIds: [assetId],
+        perceptualHash: image.dhash,
+      }]);
       const contextPhotos = context ? await loadContextImages(context.photos) : [];
       if (context && contextPhotos.length > 0) {
         const grouped = await importPhotoGroup(db, {
@@ -525,6 +530,14 @@ export async function importPhotoGroup(
       const index = ordered.findIndex((item) => item.assetId === photo.assetId && item.role === "new");
       return { assetId: photo.assetId, result: resultForGroupedPhoto(analyzed, ordered, photo, index, input.candidateMealId) };
     });
+    for (const asset of assets) {
+      const source = fresh.find((photo) => photo.assetId === asset.assetId);
+      await debugLog(db, {
+        area: "analysis",
+        message: groupedAnalysisLogMessage(asset.result, source?.localDate ?? ""),
+        detail: { assetId: asset.assetId, kind: asset.result.kind, mealId: asset.result.mealId ?? null, grouped: true },
+      });
+    }
     const lead = assets.find((item) => item.result.kind === "meal")?.result ?? assets[0]?.result;
     return { kind: lead?.kind ?? "error", message: lead?.message ?? "The photo could not be sent.", retryAfterSeconds: lead?.retryAfterSeconds, assets };
   } catch (error) {
@@ -613,7 +626,12 @@ export async function importPreparedCluster(db: SQLiteDatabase, photos: readonly
   }
   const context = await findLoggedMealContext(
     db,
-    kept.map((photo) => ({ capturedAtMs: photo.capturedAtMs, localDate: photo.localDate, excludeAssetIds: kept.map((item) => item.assetId) })),
+    kept.map((photo) => ({
+      capturedAtMs: photo.capturedAtMs,
+      localDate: photo.localDate,
+      excludeAssetIds: kept.map((item) => item.assetId),
+      perceptualHash: photo.perceptualHash,
+    })),
   );
   const contextPhotos = context ? (await loadContextImages(context.photos)).slice(0, PHOTO_LIMITS.maxMealPhotos - 1) : [];
   const chunks = chunkMealCluster(kept, Math.max(1, PHOTO_LIMITS.maxMealPhotos - contextPhotos.length));
@@ -778,6 +796,20 @@ async function saveGroupedMeal(
     updatedAt: meal.updated_at,
     items: meal.items.filter((item) => !item.deleted_at).map(toLocalItem),
   });
+}
+
+/** Analysis-log line for a grouped save. A merge keeps the "Merged with ..." message. */
+export function groupedAnalysisLogMessage(result: ImportResult, localDate: string): string {
+  if (result.kind !== "meal") return result.message;
+  if (result.message.startsWith("Merged with ")) return result.message;
+  if (result.name) return `Meal on ${localDate}: ${result.name} (${Math.round(result.kcal ?? 0)} kcal)`;
+  return result.message;
+}
+
+/** Scan-log line written next to the grouped analysis line. */
+export function scanLoggedMealLine(result: ImportResult, localDate: string): string {
+  const detail = groupedAnalysisLogMessage(result, localDate);
+  return detail ? `Scan logged a meal on ${localDate}. ${detail}` : `Scan logged a meal on ${localDate}`;
 }
 
 function resultForGroupedPhoto(

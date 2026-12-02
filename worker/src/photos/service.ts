@@ -10,6 +10,7 @@ import {
   formatLocalCaptureLabel,
   isConfirmedMeal,
   matchHash,
+  peopleDominantWithoutFood,
   mealTypeForCapture,
   totalsFromVisionItems,
   type AnalyzeGroupPhoto,
@@ -1047,15 +1048,24 @@ export async function analyzeUploadedPhotos(
       .bind(mealId)
       .first<{ n: number }>();
     let sort = (current?.n ?? -1) + 1;
+    let linked = false;
     for (const photo of photos) {
+      if (peopleDominantWithoutFood(photo.metadata.on_device_labels)) {
+        await storePhoto(photo, "analyzed_non_meal", false, analysis, null);
+        mealIdFor.set(photo.index, null);
+        outcomeFor.set(photo.index, "not_meal");
+        continue;
+      }
       await storePhoto(photo, "analyzed_meal", true, analysis, null);
       await linkMealPhoto(db, mealId, assignPhotoId(photo), sort, stamp);
       sort += 1;
       mealIdFor.set(photo.index, mealId);
       outcomeFor.set(photo.index, kind);
+      linked = true;
     }
+    if (!linked) return;
     mealsTouched.add(mealId);
-    const mealDate = photos[0]?.metadata.local_date;
+    const mealDate = photos.find((photo) => !peopleDominantWithoutFood(photo.metadata.on_device_labels))?.metadata.local_date;
     if (mealDate) dates.add(mealDate);
   };
 
@@ -1075,10 +1085,11 @@ export async function analyzeUploadedPhotos(
     const inGroup = group.photoIndexes.map((index) => slots.get(index)).filter((photo): photo is NonNullable<typeof photo> => Boolean(photo));
     const members = inGroup.filter((photo) => photo.role === "new" && !photo.duplicateOf);
     if (members.length === 0) continue;
+    const edible = members.filter((photo) => !peopleDominantWithoutFood(photo.metadata.on_device_labels));
     // A nearby meal is only extended when this group also contains one of its photos. Time alone does not attach.
     const sharesLoggedMeal = Boolean(candidate) && inGroup.some((photo) => photo.role === "context" && photo.existingPhotoId);
-    const force = members.some((photo) => photo.metadata.force_meal === true);
-    const clock = members[0];
+    const force = edible.some((photo) => photo.metadata.force_meal === true);
+    const clock = edible[0] ?? members[0];
     let vision = withForcedMeal(group.vision, force);
     if (clock) vision = withLocalMealType(vision, clock.metadata.captured_at, clock.metadata.timezone);
     group.vision = vision;
@@ -1089,6 +1100,10 @@ export async function analyzeUploadedPhotos(
         mealIdFor.set(photo.index, null);
         outcomeFor.set(photo.index, "not_meal");
       }
+      continue;
+    }
+    if (edible.length === 0) {
+      await attachFresh(members, candidate?.id ?? "unlinked", vision, "attached");
       continue;
     }
     const guard = foodsFromOtherMeals(
@@ -1117,7 +1132,7 @@ export async function analyzeUploadedPhotos(
       continue;
     }
     const totals = totalsFromVisionItems(items);
-      const primary = members[0];
+      const primary = edible[0];
       if (!primary) continue;
       const mealId = uuidv7(now.getTime() + 30 + primary.index);
       const notes = [vision.notes, atwaterWarning(items)].filter((note): note is string => Boolean(note)).join(" ").slice(0, 500);
@@ -1181,7 +1196,7 @@ export async function analyzeUploadedPhotos(
       await linkMealPhoto(db, mealId, assignPhotoId(primary), 0, stamp);
       mealIdFor.set(primary.index, mealId);
       outcomeFor.set(primary.index, "meal");
-      const rest = members.slice(1);
+      const rest = members.filter((photo) => photo.index !== primary.index);
       if (rest.length > 0) await attachFresh(rest, mealId, vision, "meal");
       mealsTouched.add(mealId);
       dates.add(primary.metadata.local_date);

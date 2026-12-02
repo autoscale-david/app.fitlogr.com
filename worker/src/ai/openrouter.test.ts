@@ -239,6 +239,12 @@ describe("openrouter vision", () => {
     expect(content.filter((part) => part.type === "image_url")).toHaveLength(2);
     expect(content[0]?.text).toContain("Deduplicate dishes");
     expect(content[0]?.text).toContain("same_meal");
+    expect(content[0]?.text).toContain("same dish, plate, or bowl");
+    expect(content[0]?.text).toContain("overlapping foods visible together in one frame");
+    expect(content[0]?.text).toContain("Separate close-ups of different dishes, such as a salad and a wrap");
+    expect(content[0]?.text).not.toContain("shared table spread");
+    expect(content[0]?.text).toContain("primarily people");
+    expect(content[0]?.text).toContain("keep that index out of every meal group");
     expect(content.some((part) => part.text === "Photo index 0.")).toBe(true);
     expect(content.some((part) => part.text === "Photo index 1.")).toBe(true);
     expect(String(init.body)).not.toContain("test-openrouter-key");

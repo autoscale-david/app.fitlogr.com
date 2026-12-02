@@ -19,7 +19,7 @@ export interface LoggedMealPhoto {
  */
 export async function findLoggedMealContext(
   db: SQLiteDatabase,
-  input: { capturedAtMs: number; localDate: string; excludeAssetIds?: readonly string[] }[],
+  input: { capturedAtMs: number; localDate: string; excludeAssetIds?: readonly string[]; perceptualHash?: string | null }[],
 ): Promise<{ mealId: string; photos: LoggedMealPhoto[] } | null> {
   if (input.length === 0) return null;
   const dates = [...new Set(input.map((photo) => photo.localDate))];
@@ -67,6 +67,7 @@ export async function findLoggedMealContext(
     id: `fresh-${index}`,
     capturedAtMs: photo.capturedAtMs,
     localDate: photo.localDate,
+    perceptualHash: photo.perceptualHash ?? null,
   }));
   const nearest = nearestLoggedMeal(fresh, logged);
   if (!nearest) return null;

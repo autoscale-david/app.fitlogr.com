@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PHOTO_TRIAGE_POLICY, sendsForAnalysis, triage } from "./photoTriage";
+import { peopleDominantWithoutFood, PHOTO_TRIAGE_POLICY, sendsForAnalysis, triage } from "./photoTriage";
 
 describe("photo triage", () => {
   it("sends food at the food threshold and workouts at the workout threshold", () => {
@@ -99,6 +99,43 @@ describe("photo triage", () => {
     const result = triage([{ id: "dog", confidence: 0.91 }, { id: "food", confidence: 0.04 }]);
     expect(result.verdict).toBe("not_relevant");
     expect(sendsForAnalysis(result.verdict)).toBe(false);
+  });
+
+  it("does not send a people portrait when the only food cues are tableware, utensils, or glasses", () => {
+    const portrait = [
+      { id: "people", confidence: 0.9677735567092896 },
+      { id: "adult", confidence: 0.9677734375 },
+      { id: "structure", confidence: 0.7560818791389465 },
+      { id: "furniture", confidence: 0.7451202869415283 },
+      { id: "table", confidence: 0.7451171875 },
+      { id: "tableware", confidence: 0.5271731615066528 },
+      { id: "utensil", confidence: 0.5271731615066528 },
+      { id: "drinking_glass", confidence: 0.5263671875 },
+    ];
+    const result = triage(portrait);
+    expect(result.verdict).toBe("not_relevant");
+    expect(sendsForAnalysis(result.verdict)).toBe(false);
+    expect(peopleDominantWithoutFood(portrait)).toBe(true);
+    expect(triage([{ id: "people", confidence: 0.9 }, { id: "plate", confidence: 0.6 }, { id: "glass", confidence: 0.5 }]).verdict).toBe("not_relevant");
+    expect(triage([{ id: "adult", confidence: 0.8 }, { id: "drinking_glass", confidence: 0.9 }]).verdict).toBe("not_relevant");
+  });
+
+  it("still sends a portrait when a real food noun is also above the food threshold", () => {
+    const withSalad = triage([
+      { id: "people", confidence: 0.97 },
+      { id: "adult", confidence: 0.96 },
+      { id: "tableware", confidence: 0.53 },
+      { id: "salad", confidence: 0.24 },
+    ]);
+    expect(withSalad.verdict).toBe("food");
+    expect(sendsForAnalysis(withSalad.verdict)).toBe(true);
+    expect(peopleDominantWithoutFood([
+      { id: "people", confidence: 0.97 },
+      { id: "taco", confidence: 0.6 },
+      { id: "drinking_glass", confidence: 0.4 },
+    ])).toBe(false);
+    expect(triage([{ id: "people", confidence: 0.79 }, { id: "tableware", confidence: 0.53 }]).verdict).toBe("food");
+    expect(triage([{ id: "people", confidence: 0.9 }, { id: "food", confidence: 0.19 }]).verdict).toBe("not_relevant");
   });
 
   it("can stop sending uncertain photos by changing one flag", () => {

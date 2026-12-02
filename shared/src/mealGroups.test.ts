@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MealSchema } from "./schemas/meals";
-import { parseMealGroupVision } from "./photos";
+import { hammingDistance, parseMealGroupVision, PHOTO_LIMITS } from "./photos";
 import {
   SAME_MEAL_WINDOW_MS,
   chunkMealCluster,
@@ -102,14 +102,18 @@ describe("exact frames before a group estimate", () => {
     expect(dropped.map((item) => [item.frame.id, item.reason])).toEqual([["copy", "burst"]]);
   });
 
-  it("matches a fresh photo to the closest logged meal inside the hour and not past it", () => {
+  it("matches a fresh photo to the closest similar plate inside the hour and not past it", () => {
+    const plate = "0000000000000000";
     const logged = [
-      stamp("lunch-photo", 0, "2026-11-29", { mealId: "lunch" }),
-      stamp("snack-photo", 90, "2026-11-29", { mealId: "snack" }),
+      stamp("lunch-photo", 0, "2026-11-29", { mealId: "lunch", perceptualHash: plate }),
+      stamp("snack-photo", 90, "2026-11-29", { mealId: "snack", perceptualHash: "00000000000000ff" }),
     ];
-    expect(nearestLoggedMeal([stamp("second-angle", 20)], logged)?.mealId).toBe("lunch");
-    expect(nearestLoggedMeal([stamp("later", 80)], logged)?.mealId).toBe("snack");
-    expect(nearestLoggedMeal([stamp("tomorrow", 20, "2026-11-30")], logged)).toBeNull();
+    const secondAngle = stamp("second-angle", 20, "2026-11-29", { perceptualHash: plate });
+    const later = stamp("later", 80, "2026-11-29", { perceptualHash: "00000000000000ff" });
+    expect(nearestLoggedMeal([secondAngle], logged)?.mealId).toBe("lunch");
+    expect(nearestLoggedMeal([later], logged)?.mealId).toBe("snack");
+    expect(nearestLoggedMeal([stamp("no-hash", 20)], logged)).toBeNull();
+    expect(nearestLoggedMeal([stamp("tomorrow", 20, "2026-11-30", { perceptualHash: plate })], logged)).toBeNull();
   });
 
   it("prefers the logged plate that looks like the new photo over a nearer clock time", () => {
@@ -119,22 +123,58 @@ describe("exact frames before a group estimate", () => {
     expect(nearestLoggedMeal([fresh], [fries, eggs])?.mealId).toBe("eggs");
 
     const farEggs = stamp("far-eggs", 0, "2026-11-29", { mealId: "eggs", perceptualHash: "0f0f0f0f0f0f0f0f" });
-    expect(nearestLoggedMeal([fresh], [fries, farEggs])?.mealId).toBe("fries");
+    expect(hammingDistance(fresh.perceptualHash ?? "", fries.perceptualHash ?? "")).toBeGreaterThan(PHOTO_LIMITS.samePlateDistance);
+    expect(hammingDistance(fresh.perceptualHash ?? "", farEggs.perceptualHash ?? "")).toBeGreaterThan(PHOTO_LIMITS.samePlateDistance);
+    expect(nearestLoggedMeal([fresh], [fries, farEggs])).toBeNull();
   });
 
-  it("matches the 7:22 PM and 7:27 PM izakaya photos in either order", () => {
+  it("uses the clock only to choose among plates that already look alike", () => {
+    const fresh = stamp("fresh", 50, "2026-11-29", { perceptualHash: "0000000000000000" });
+    const lunch = stamp("lunch", 10, "2026-11-29", { mealId: "lunch", perceptualHash: "0000000000000003" });
+    const snack = stamp("snack", 40, "2026-11-29", { mealId: "snack", perceptualHash: "0000000000000007" });
+    expect(hammingDistance("0000000000000000", "0000000000000003")).toBeLessThanOrEqual(PHOTO_LIMITS.samePlateDistance);
+    expect(hammingDistance("0000000000000000", "0000000000000007")).toBeLessThanOrEqual(PHOTO_LIMITS.samePlateDistance);
+    expect(nearestLoggedMeal([fresh], [lunch, snack])?.mealId).toBe("snack");
+  });
+
+  it("matches the 7:22 PM and 7:27 PM izakaya photos in either order when they are the same plate", () => {
     const earlier = Date.parse("2026-11-30T03:22:00.000Z");
     const later = Date.parse("2026-11-30T03:27:00.000Z");
-    const at = (id: string, capturedAtMs: number, mealId?: string): MealPhotoStamp => ({
+    const earlyHash = "5555555555555555";
+    const lateHash = "5555555555555554";
+    const at = (id: string, capturedAtMs: number, hash: string, mealId?: string): MealPhotoStamp => ({
       id,
       capturedAtMs,
       localDate: "2026-11-29",
+      perceptualHash: hash,
       ...(mealId ? { mealId } : {}),
     });
     expect(Math.abs(later - earlier)).toBeLessThanOrEqual(SAME_MEAL_WINDOW_MS);
-    expect(nearestLoggedMeal([at("p727", later)], [at("p722", earlier, "meal-1")])?.mealId).toBe("meal-1");
-    expect(nearestLoggedMeal([at("p722", earlier)], [at("p727", later, "meal-1")])?.mealId).toBe("meal-1");
+    expect(hammingDistance(earlyHash, lateHash)).toBeLessThanOrEqual(PHOTO_LIMITS.samePlateDistance);
+    expect(nearestLoggedMeal([at("p727", later, lateHash)], [at("p722", earlier, earlyHash, "meal-1")])?.mealId).toBe("meal-1");
+    expect(nearestLoggedMeal([at("p722", earlier, earlyHash)], [at("p727", later, lateHash, "meal-1")])?.mealId).toBe("meal-1");
+    expect(nearestLoggedMeal([at("p727", later, "ffffffffffffffff")], [at("p722", earlier, earlyHash, "meal-1")])).toBeNull();
     expect(mergedMealMessage("Japanese Tapas / Izakaya Meal")).toBe("Merged with Japanese Tapas / Izakaya Meal.");
+  });
+
+  it("does not nominate the logged salad for a later wrap with no visual overlap", () => {
+    const saladAt = Date.parse("2026-12-01T20:17:16.243Z");
+    const wrapAt = Date.parse("2026-12-01T20:23:37.074Z");
+    const saladHash = "0000000000000000";
+    const wrapHash = "ffffffffffffffff";
+    expect(wrapAt - saladAt).toBeLessThanOrEqual(SAME_MEAL_WINDOW_MS);
+    expect(hammingDistance(saladHash, wrapHash)).toBeGreaterThan(PHOTO_LIMITS.samePlateDistance);
+    const salad = {
+      id: "salad",
+      capturedAtMs: saladAt,
+      localDate: "2026-12-01",
+      mealId: "01a23341-4b9c-74f0-9985-0fe50671b8f9",
+      perceptualHash: saladHash,
+    };
+    const wrap = { id: "wrap", capturedAtMs: wrapAt, localDate: "2026-12-01", perceptualHash: wrapHash };
+    expect(nearestLoggedMeal([wrap], [salad])).toBeNull();
+    const secondAngle = { ...wrap, id: "salad-again", perceptualHash: "0000000000000001" };
+    expect(nearestLoggedMeal([secondAngle], [salad])?.mealId).toBe(salad.mealId);
   });
 });
 

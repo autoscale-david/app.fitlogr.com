@@ -44,6 +44,38 @@ describe("packaged food macros", () => {
     expect(parsed.confidence).toBeLessThanOrEqual(0.65);
   });
 
+  it("stores net carbs for a 200 kcal label whose fiber and sugar alcohols miss the old 15 percent gate", () => {
+    const parsed = MealVisionSchema.parse({
+      classification: "meal",
+      is_meal: true,
+      confidence: 0.98,
+      meal_name: "Protein Bar",
+      suggested_meal_type: "dinner",
+      notes: "Read directly from the nutrition label: 200 kcal, 7g total fat, 20g total carbs (3g fiber, 1g total sugars, 5g sugar alcohols), 20g protein.",
+      reason: "The photo shows a packaged protein bar with a clearly readable nutrition facts panel.",
+      burn_kcal: null,
+      items: [
+        {
+          name: "Protein Bar",
+          quantity: 1,
+          unit: "bar",
+          estimated_grams: 55,
+          calories_kcal: 200,
+          protein_g: 20,
+          carbs_g: 20,
+          fat_g: 7,
+          confidence: 0.98,
+        },
+      ],
+    });
+    expect(parsed.items[0]?.calories_kcal).toBe(200);
+    expect(parsed.items[0]?.protein_g).toBe(20);
+    expect(parsed.items[0]?.fat_g).toBe(7);
+    expect(parsed.items[0]?.carbs_g).toBe(12);
+    expect(parsed.confidence).toBe(0.98);
+    expect(parsed.items[0]?.confidence).toBe(0.98);
+  });
+
   it("keeps a label read at full confidence when the macros already agree", () => {
     const parsed = MealVisionSchema.parse({
       ...quest,

@@ -148,13 +148,74 @@ export const PHOTO_TRIAGE_POLICY: PhotoTriagePolicy = {
   sendUncertain: true,
 };
 
+/** A people or adult label at or above this means the frame is a portrait, not a plate. */
+export const PORTRAIT_DOMINANT_CONFIDENCE = 0.8;
+
+const PORTRAIT_LABELS = new Set(["people", "adult", "person"]);
+
+/**
+ * Place settings and drinkware. They can send a photo on their own.
+ * They do not count as food when the frame is a portrait of people.
+ */
+const TABLEWARE_LABELS = new Set([
+  "tableware",
+  "utensil",
+  "cutlery",
+  "chopstick",
+  "chopsticks",
+  "fork",
+  "spoon",
+  "knife",
+  "teacup",
+  "coffee_cup",
+  "paper_cup",
+  "cup",
+  "mug",
+  "bowl",
+  "plate",
+  "platter",
+  "saucer",
+  "glass",
+  "wine_glass",
+  "drinking_glass",
+  "beer_glass",
+  "glassware",
+  "drinkware",
+  "bottle",
+  "kitchenware",
+]);
+
+/**
+ * True when people dominate the frame and no real food noun clears the food threshold.
+ * Tableware, utensils, and glasses do not count as that noun.
+ */
+export function peopleDominantWithoutFood(
+  labels: readonly TriageLabel[] | null | undefined,
+  policy: PhotoTriagePolicy = PHOTO_TRIAGE_POLICY,
+): boolean {
+  if (!labels || labels.length === 0) return false;
+  const portrait = labels.some((label) => isPortraitLabel(label.id) && label.confidence >= PORTRAIT_DOMINANT_CONFIDENCE);
+  if (!portrait) return false;
+  return !labels.some((label) => label.confidence >= policy.foodThreshold && isFoodNoun(label.id, policy));
+}
+
 export function triage(labels: readonly TriageLabel[], policy: PhotoTriagePolicy = PHOTO_TRIAGE_POLICY): { verdict: TriageVerdict; matched: string[] } {
   const food = matching(labels, policy.foodLabels, policy.foodKeywords);
   const workout = matching(labels, policy.workoutLabels, policy.workoutKeywords, "token");
-  const foodHit = food.find((label) => label.confidence >= policy.foodThreshold);
+  const portraitBlocksFood = peopleDominantWithoutFood(labels, policy);
+  const foodHit = portraitBlocksFood ? undefined : food.find((label) => label.confidence >= policy.foodThreshold);
   if (foodHit) return { verdict: "food", matched: [foodHit.id] };
   const workoutHit = workout.find((label) => label.confidence >= policy.workoutThreshold);
   if (workoutHit) return { verdict: "workout", matched: [workoutHit.id] };
+  if (portraitBlocksFood) {
+    const packagedHit = matching(labels, policy.packagedLabels, policy.packagedKeywords).find(
+      (label) => label.confidence >= policy.packagedThreshold,
+    );
+    if (packagedHit) return { verdict: "uncertain", matched: [packagedHit.id] };
+    const best = labels.reduce((max, label) => Math.max(max, label.confidence), 0);
+    if (best >= policy.lowConfidence) return { verdict: "not_relevant", matched: [] };
+    return { verdict: "uncertain", matched: [] };
+  }
   const packagedHit = matching(labels, policy.packagedLabels, policy.packagedKeywords).find(
     (label) => label.confidence >= policy.packagedThreshold,
   );
@@ -175,6 +236,27 @@ export function triage(labels: readonly TriageLabel[], policy: PhotoTriagePolicy
 export function sendsForAnalysis(verdict: TriageVerdict, policy: PhotoTriagePolicy = PHOTO_TRIAGE_POLICY): boolean {
   if (verdict === "food" || verdict === "workout") return true;
   return verdict === "uncertain" && policy.sendUncertain;
+}
+
+function isPortraitLabel(id: string): boolean {
+  const normalized = id.toLowerCase();
+  if (PORTRAIT_LABELS.has(normalized)) return true;
+  return labelTokens(normalized).some((token) => PORTRAIT_LABELS.has(token));
+}
+
+function isTablewareLabel(id: string): boolean {
+  const normalized = id.toLowerCase();
+  if (TABLEWARE_LABELS.has(normalized)) return true;
+  return labelTokens(normalized).some((token) => TABLEWARE_LABELS.has(token));
+}
+
+function isFoodNoun(id: string, policy: PhotoTriagePolicy): boolean {
+  if (isTablewareLabel(id)) return false;
+  return matching([{ id, confidence: 1 }], policy.foodLabels, policy.foodKeywords).length > 0;
+}
+
+function labelTokens(id: string): string[] {
+  return id.toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length > 0);
 }
 
 function matching(

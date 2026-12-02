@@ -22,9 +22,10 @@ export function netCarbGrams(text: string): number | null {
 
 /**
  * Packaged bars often report total carbohydrate while the printed calories follow net carbs
- * (fiber and sugar alcohols). Prefer the stated net carbs, then shrink carbs when the
- * 4/4/9 total still overshoots the printed calories. A typical-profile guess is capped
- * below full confidence.
+ * (fiber and sugar alcohols). Prefer the stated net carbs. When the notes name fiber or
+ * sugar alcohols and the 4/4/9 total is above the printed calories, subtract those grams,
+ * or shrink carbs by the overshoot when the grams are not stated. A typical-profile guess
+ * is capped below full confidence.
  */
 export function reconcilePackagedVision(record: Record<string, unknown>): void {
   const notes = [record.notes, record.reason].filter((value): value is string => typeof value === "string").join(" ");
@@ -45,22 +46,44 @@ function reconcileItem(item: Record<string, unknown>, notes: string, typical: bo
   if (net !== null && typeof item.carbs_g === "number" && item.carbs_g > net + 0.5) {
     item.carbs_g = round1(net);
   }
-  if (FIBER_OR_ALCOHOL.test(notes)) shrinkCarbsToCalories(item);
+  if (FIBER_OR_ALCOHOL.test(notes)) shrinkCarbsToCalories(item, notes);
   if (typical && typeof item.confidence === "number") {
     item.confidence = Math.min(item.confidence, TYPICAL_PROFILE_CONFIDENCE);
   }
 }
 
-function shrinkCarbsToCalories(item: Record<string, unknown>): void {
+const FIBER_GRAMS =
+  /(?:(\d+(?:\.\d+)?)\s*g(?:rams)?\s+(?:of\s+)?(?:dietary\s+)?fib(?:er|re))|(?:(?:dietary\s+)?fib(?:er|re)\s*(?:of|:)?\s*(\d+(?:\.\d+)?)\s*g)/i;
+const SUGAR_ALCOHOL_GRAMS =
+  /(?:(\d+(?:\.\d+)?)\s*g(?:rams)?\s+(?:of\s+)?sugar\s+alcohols?)|(?:sugar\s+alcohols?\s*(?:of|:)?\s*(\d+(?:\.\d+)?)\s*g)/i;
+
+function shrinkCarbsToCalories(item: Record<string, unknown>, notes = ""): void {
   const calories = finite(item.calories_kcal);
   const protein = finite(item.protein_g);
   const carbs = finite(item.carbs_g);
   const fat = finite(item.fat_g);
   if (calories === null || protein === null || carbs === null || fat === null) return;
   const expected = atwaterCalories(protein, carbs, fat);
-  if (expected <= calories * 1.15) return;
+  if (expected <= calories) return;
+  const fiber = labeledGrams(notes, FIBER_GRAMS);
+  const alcohols = labeledGrams(notes, SUGAR_ALCOHOL_GRAMS);
+  if (fiber !== null || alcohols !== null) {
+    const offset = (fiber ?? 0) + (alcohols ?? 0);
+    if (offset > 0) {
+      item.carbs_g = round1(Math.max(0, carbs - offset));
+      return;
+    }
+  }
   const excess = expected - calories;
   item.carbs_g = round1(Math.max(0, carbs - excess / 4));
+}
+
+function labeledGrams(text: string, pattern: RegExp): number | null {
+  const match = text.match(pattern);
+  const raw = match?.[1] ?? match?.[2];
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function finite(value: unknown): number | null {

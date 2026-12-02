@@ -88,9 +88,10 @@ export function chunkMealCluster<T>(cluster: readonly T[], max: number = PHOTO_L
 }
 
 /**
- * The logged meal whose photos are within an hour of any fresh photo, on the same local date.
- * When one logged plate is clearly closer in perceptual hash, that meal wins over a nearer clock time.
- * Otherwise the closest photo wins. Ties break by meal id so the choice is stable.
+ * The logged meal whose photos are within an hour of a fresh photo, on the same local date,
+ * and within `samePlateDistance` of that photo's perceptual hash.
+ * Clock proximity never nominates a different dish. It only chooses among plates that already look alike.
+ * A clearly closer hash wins over a nearer clock time. Ties break by meal id so the choice is stable.
  */
 export function nearestLoggedMeal<T extends MealPhotoStamp>(
   fresh: readonly T[],
@@ -111,21 +112,31 @@ export function nearestLoggedMeal<T extends MealPhotoStamp>(
       if (previous === undefined || gap < previous) timeBest.set(photo.mealId, gap);
     }
   }
-  const inWindow = [...timeBest.entries()];
-  if (inWindow.length === 0) return null;
-  const plate = closestPlate(fresh, photosByMeal, timeBest);
+  if (timeBest.size === 0) return null;
+  const alike = plateDistances(fresh, photosByMeal, timeBest).filter((plate) => plate.distance <= PHOTO_LIMITS.samePlateDistance);
+  if (alike.length === 0) return null;
+  alike.sort((left, right) => left.distance - right.distance || left.mealId.localeCompare(right.mealId));
+  const first = alike[0];
+  const second = alike[1];
   const chosen =
-    plate ??
-    inWindow.sort((left, right) => left[1] - right[1] || left[0].localeCompare(right[0]))[0]?.[0];
+    first && (!second || second.distance - first.distance >= 4)
+      ? first.mealId
+      : alike
+          .slice()
+          .sort(
+            (left, right) =>
+              (timeBest.get(left.mealId) ?? Number.POSITIVE_INFINITY) - (timeBest.get(right.mealId) ?? Number.POSITIVE_INFINITY) ||
+              left.mealId.localeCompare(right.mealId),
+          )[0]?.mealId;
   if (!chosen) return null;
   return { mealId: chosen, photos: photosByMeal.get(chosen) ?? [] };
 }
 
-function closestPlate<T extends MealPhotoStamp>(
+function plateDistances<T extends MealPhotoStamp>(
   fresh: readonly T[],
   photosByMeal: Map<string, T[]>,
   timeBest: Map<string, number>,
-): string | null {
+): { mealId: string; distance: number }[] {
   const distances: { mealId: string; distance: number }[] = [];
   for (const [mealId, photos] of photosByMeal) {
     if (!timeBest.has(mealId)) continue;
@@ -142,12 +153,7 @@ function closestPlate<T extends MealPhotoStamp>(
     }
     if (best !== null) distances.push({ mealId, distance: best });
   }
-  distances.sort((left, right) => left.distance - right.distance || left.mealId.localeCompare(right.mealId));
-  const first = distances[0];
-  const second = distances[1];
-  if (!first || first.distance > PHOTO_LIMITS.samePlateDistance) return null;
-  if (second && second.distance - first.distance < 4) return null;
-  return first.mealId;
+  return distances;
 }
 
 /** Shown after Analyze Now attaches a photo to a meal that is already on the log. */

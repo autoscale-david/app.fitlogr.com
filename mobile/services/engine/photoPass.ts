@@ -4,7 +4,7 @@ import { readRuntimeDiagnostics } from "../diagnostics";
 import { isExpoGo } from "../expoGo";
 import { readSetting, writeSetting } from "../db";
 import { libraryAccess, prepareLibraryPhoto, walkLibraryPhotos, type LibraryAccess } from "../photos/library";
-import { importPreparedCluster, importPreparedPhoto, type ImportResult } from "../photos/upload";
+import { importPreparedCluster, importPreparedPhoto, scanLoggedMealLine, type ImportResult } from "../photos/upload";
 import { loadAuditMap, saveAuditRow } from "./audit";
 import { CLASSIFIER_POLICY_VERSION, decideLabels, getClassifier } from "./classifier";
 import { runPipeline, type AnalyzeOutcome, type PipelineCounts, type PipelinePhoto, type PipelineResult } from "./pipeline";
@@ -312,7 +312,7 @@ async function analyzePhoto(
 }
 
 function scanDecision(result: ImportResult, localDate: string): string {
-  if (result.kind === "meal") return `Scan logged a meal on ${localDate}`;
+  if (result.kind === "meal") return scanLoggedMealLine(result, localDate);
   if (result.kind === "offline") return `Scan left the photo pending. ${result.message}`;
   if (result.kind === "not_meal") return `Scan did not add a meal on ${localDate}. ${result.message}`;
   return `Scan result ${result.kind} on ${localDate}. ${result.message}`;

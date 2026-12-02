@@ -196,7 +196,7 @@ export type { ForeignFoodGuard, LoggedFoodMeal } from "./mealOverlap";
 export { TYPICAL_PROFILE_CONFIDENCE, isTypicalProfile, netCarbGrams, reconcilePackagedVision } from "./packagedFood";
 export { alertsForPass } from "./logAlerts";
 export type { AlertMeal, LogAlert } from "./logAlerts";
-export { PHOTO_TRIAGE_POLICY, sendsForAnalysis, triage } from "./photoTriage";
+export { PHOTO_TRIAGE_POLICY, PORTRAIT_DOMINANT_CONFIDENCE, peopleDominantWithoutFood, sendsForAnalysis, triage } from "./photoTriage";
 export type { PhotoTriagePolicy, TriageLabel, TriageVerdict } from "./photoTriage";
 export { estimateFromModelPayload, estimateFromVision, publishedEstimate } from "./estimate";
 export type { PublishedEstimate } from "./estimate";

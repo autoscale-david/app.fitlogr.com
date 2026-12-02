@@ -23,13 +23,45 @@ const MEAL = {
   ],
 };
 
+const SALAD_LABEL = {
+  classification: "meal",
+  is_meal: true,
+  confidence: 0.95,
+  meal_name: "Greek Salad",
+  suggested_meal_type: "lunch",
+  notes: null,
+  reason: "The photo shows a prepared meal consisting of a bowl of Greek salad.",
+  burn_kcal: null,
+  items: [
+    { name: "Greens and tomatoes", quantity: 1, unit: "bowl", estimated_grams: 70, calories_kcal: 36, protein_g: 1.5, carbs_g: 4, fat_g: 0.3, confidence: 0.8 },
+    { name: "Feta", quantity: 1, unit: "serving", estimated_grams: 45, calories_kcal: 115, protein_g: 6.4, carbs_g: 1.8, fat_g: 9.6, confidence: 0.8 },
+    { name: "Olives", quantity: 5, unit: "piece", estimated_grams: 25, calories_kcal: 35, protein_g: 0.3, carbs_g: 1.5, fat_g: 3.2, confidence: 0.8 },
+    { name: "Pepperoncini", quantity: 1, unit: "piece", estimated_grams: 10, calories_kcal: 7, protein_g: 0.2, carbs_g: 1, fat_g: 0.1, confidence: 0.8 },
+    { name: "Olive-oil dressing", quantity: 1, unit: "tbsp", estimated_grams: 14, calories_kcal: 126, protein_g: 0, carbs_g: 0, fat_g: 14, confidence: 0.8 },
+  ],
+};
+
+const WRAP_LABEL = {
+  classification: "meal",
+  is_meal: true,
+  confidence: 0.9,
+  meal_name: "Chicken Gyro Wrap",
+  suggested_meal_type: "lunch",
+  notes: null,
+  reason: "One chicken wrap on a plate.",
+  burn_kcal: null,
+  items: [
+    { name: "Chicken Gyro Wrap", quantity: 1, unit: "wrap", estimated_grams: 350, calories_kcal: 486, protein_g: 41, carbs_g: 43, fat_g: 15, confidence: 0.85 },
+  ],
+};
+
 let privateKey: CryptoKey;
 let publicJwk: JsonWebKey;
 let database: D1Database;
 let pending: { nonce: string; sub: string; email: string; name: string; refreshToken: string } | null = null;
 let refreshMode: "ok" | "revoked" = "ok";
 let mediaMode: "ok" | "missing" | "quota" = "ok";
-let visionMode: "meal" | "not_meal" | "workout" | "ignore" | "bad_json" | "priced_ignore" = "meal";
+let visionMode: "meal" | "not_meal" | "workout" | "ignore" | "bad_json" | "priced_ignore" | "salad" | "wrap" = "meal";
 let groupMode: "same" | "split" | "mixed" | "extra" | "unrelated" = "same";
 let lastVisionPrompt = "";
 let lastVisionImages = 0;
@@ -627,6 +659,8 @@ describe("meal photo analysis", () => {
     const body = await response.json();
     expect(lastVisionImages).toBe(6);
     expect(lastVisionPrompt).toContain("Do not combine unrelated foods");
+    expect(lastVisionPrompt).not.toContain("shared table spread");
+    expect(lastVisionPrompt).toContain("primarily people");
     expect(body.same_meal).toBe(false);
     expect(body.meals).toHaveLength(4);
     const meals = await database
@@ -699,6 +733,124 @@ describe("meal photo analysis", () => {
     expect(originalPhotos?.n).toBe(2);
     const live = await database.prepare("SELECT COUNT(*) AS n FROM meals WHERE user_id = ? AND deleted_at IS NULL").bind(user.userId).first<{ n: number }>();
     expect(live?.n).toBe(2);
+  });
+
+  it("keeps the salad's itemized breakdown when a later wrap is its own photo", async () => {
+    const user = await signIn("saladwrap");
+    await consent(user.access_token);
+    visionMode = "salad";
+    const saladResponse = await analyze(user.access_token, jpeg(71), "0000000000000000", {
+      captured_at: "2026-12-01T20:17:16.243Z",
+      local_date: "2026-12-01",
+      upload_to_google_photos: false,
+    });
+    expect(saladResponse.status).toBe(201);
+    const salad = await saladResponse.json();
+    expect(salad.meal.name).toBe("Greek Salad");
+    expect(salad.meal.calories_kcal).toBe(319);
+    expect(salad.meal.items.map((item: { name: string }) => item.name)).toEqual([
+      "Greens and tomatoes",
+      "Feta",
+      "Olives",
+      "Pepperoncini",
+      "Olive-oil dressing",
+    ]);
+
+    visionMode = "wrap";
+    const wrapResponse = await analyze(user.access_token, jpeg(72), "ffffffffffffffff", {
+      captured_at: "2026-12-01T20:23:37.074Z",
+      local_date: "2026-12-01",
+      upload_to_google_photos: false,
+    });
+    expect(wrapResponse.status).toBe(201);
+    const wrap = await wrapResponse.json();
+    expect(wrap.meal.id).not.toBe(salad.meal.id);
+    expect(wrap.meal.name).toBe("Chicken Gyro Wrap");
+    expect(wrap.meal.photo_ids).toEqual([wrap.photo.id]);
+
+    const original = await database
+      .prepare("SELECT name, calories_kcal FROM meals WHERE id = ?")
+      .bind(salad.meal.id)
+      .first<{ name: string; calories_kcal: number }>();
+    expect(original).toEqual({ name: "Greek Salad", calories_kcal: 319 });
+    const originalItems = await database
+      .prepare("SELECT name, calories_kcal FROM meal_items WHERE meal_id = ? AND deleted_at IS NULL ORDER BY sort_order")
+      .bind(salad.meal.id)
+      .all<{ name: string; calories_kcal: number }>();
+    expect(originalItems.results.map((item) => [item.name, item.calories_kcal])).toEqual([
+      ["Greens and tomatoes", 36],
+      ["Feta", 115],
+      ["Olives", 35],
+      ["Pepperoncini", 7],
+      ["Olive-oil dressing", 126],
+    ]);
+    const meals = await database.prepare("SELECT COUNT(*) AS n FROM meals WHERE user_id = ? AND deleted_at IS NULL").bind(user.userId).first<{ n: number }>();
+    expect(meals?.n).toBe(2);
+  });
+
+  it("stores a people-and-tableware portrait as a non-meal and leaves the logged items in place", async () => {
+    const user = await signIn("portrait");
+    await consent(user.access_token);
+    visionMode = "salad";
+    const saladResponse = await analyze(user.access_token, jpeg(81), "1111000011110000", {
+      captured_at: "2026-12-01T20:17:16.243Z",
+      local_date: "2026-12-01",
+      upload_to_google_photos: false,
+    });
+    expect(saladResponse.status).toBe(201);
+    const salad = await saladResponse.json();
+    groupMode = "same";
+    const portrait = await analyzeGroup(
+      user.access_token,
+      [
+        { image: jpeg(81), dhash: "1111000011110000", capturedAt: "2026-12-01T20:17:16.243Z", localDate: "2026-12-01", role: "context" },
+        {
+          image: jpeg(82),
+          dhash: "aaaaaaaaaaaaaaaa",
+          capturedAt: "2026-12-01T20:33:08.555Z",
+          localDate: "2026-12-01",
+          role: "new",
+          labels: [
+            { id: "people", confidence: 0.9677735567092896 },
+            { id: "adult", confidence: 0.9677734375 },
+            { id: "structure", confidence: 0.7560818791389465 },
+            { id: "furniture", confidence: 0.7451202869415283 },
+            { id: "table", confidence: 0.7451171875 },
+            { id: "tableware", confidence: 0.5271731615066528 },
+            { id: "utensil", confidence: 0.5271731615066528 },
+            { id: "drinking_glass", confidence: 0.5263671875 },
+          ],
+        },
+      ],
+      salad.meal.id,
+    );
+    expect(portrait.status).toBe(200);
+    const body = await portrait.json();
+    const fresh = body.groups.find((group: { photo_indexes: number[] }) => group.photo_indexes[0] === 1);
+    expect(fresh).toMatchObject({ outcome: "not_meal", meal_id: null });
+    const photo = await database
+      .prepare("SELECT status, is_meal FROM photos WHERE content_sha256 = ?")
+      .bind(await sha256HexBytes(jpeg(82)))
+      .first<{ status: string; is_meal: number }>();
+    expect(photo).toEqual({ status: "analyzed_non_meal", is_meal: 0 });
+    const links = await database.prepare("SELECT COUNT(*) AS n FROM meal_photos WHERE meal_id = ?").bind(salad.meal.id).first<{ n: number }>();
+    expect(links?.n).toBe(1);
+    const original = await database
+      .prepare("SELECT name, calories_kcal FROM meals WHERE id = ?")
+      .bind(salad.meal.id)
+      .first<{ name: string; calories_kcal: number }>();
+    expect(original).toEqual({ name: "Greek Salad", calories_kcal: 319 });
+    const items = await database
+      .prepare("SELECT name FROM meal_items WHERE meal_id = ? AND deleted_at IS NULL ORDER BY sort_order")
+      .bind(salad.meal.id)
+      .all<{ name: string }>();
+    expect(items.results.map((item) => item.name)).toEqual([
+      "Greens and tomatoes",
+      "Feta",
+      "Olives",
+      "Pepperoncini",
+      "Olive-oil dressing",
+    ]);
   });
 });
 
@@ -784,7 +936,15 @@ async function googleUpload(token: string, photoId: string, image: Uint8Array) {
 
 async function analyzeGroup(
   token: string,
-  photos: { image: Uint8Array; dhash: string; capturedAt: string; role?: "new" | "context"; localDate?: string; forceMeal?: boolean }[],
+  photos: {
+    image: Uint8Array;
+    dhash: string;
+    capturedAt: string;
+    role?: "new" | "context";
+    localDate?: string;
+    forceMeal?: boolean;
+    labels?: { id: string; confidence: number }[];
+  }[],
   candidateMealId?: string,
 ) {
   const metadata = {
@@ -800,6 +960,7 @@ async function analyzeGroup(
         source: "manual" as const,
         upload_to_google_photos: false,
         ...(photo.forceMeal ? { force_meal: true } : {}),
+        ...(photo.labels ? { on_device_labels: photo.labels } : {}),
       })),
     ),
   };
@@ -1023,6 +1184,17 @@ async function mockFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
           },
         }],
         usage: { prompt_tokens: 20, completion_tokens: 12, cost: 0.00002 },
+      });
+    }
+    if (visionMode === "salad" || visionMode === "wrap") {
+      const salad = visionMode === "salad";
+      return Response.json({
+        choices: [{
+          message: {
+            content: JSON.stringify(salad ? SALAD_LABEL : WRAP_LABEL),
+          },
+        }],
+        usage: { prompt_tokens: 30, completion_tokens: 20, cost: 0.00005 },
       });
     }
     if (visionMode === "workout") {
