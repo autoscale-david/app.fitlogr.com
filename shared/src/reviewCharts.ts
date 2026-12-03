@@ -236,6 +236,73 @@ export function foodSummary(days: ReviewDay[]): FoodSummary {
   };
 }
 
+/** Intake strictly below this share of the day's baseline is left out of the macro average. */
+const MACRO_AVERAGE_INTAKE_FRACTION = 0.5;
+
+export interface FoodMacroAverages {
+  /** Local days in the window whose intake reaches half of that day's baseline. */
+  days: number;
+  /** Null when no day qualifies, so the footer can show a dash instead of 0 or NaN. */
+  avgProteinG: number | null;
+  avgCarbsG: number | null;
+  avgFatG: number | null;
+}
+
+/**
+ * True when eaten calories are at least half of that day's Calorie Plan baseline.
+ * The baseline is `baselineKcal`: rounded plan maintenance for the local day, the same
+ * number the energy chart plots. A non-positive or non-finite baseline cannot define
+ * that half, so the day does not count.
+ */
+export function countsForFoodMacroAverage(intakeKcal: number, baselineKcal: number): boolean {
+  if (!Number.isFinite(intakeKcal) || !Number.isFinite(baselineKcal) || baselineKcal <= 0) return false;
+  return !(intakeKcal < baselineKcal * MACRO_AVERAGE_INTAKE_FRACTION);
+}
+
+/**
+ * Daily mean protein, carbs, and fat over the active Review window.
+ * Days are the local Y-M-D rows, not chart buckets, so a week or month group cannot
+ * hide an incomplete day. A day counts only when its intake reaches half of that day's
+ * own baseline. Unlogged, 0 kcal, and partial days stay out. No qualifying day yields
+ * null averages.
+ */
+export function foodMacroAverages(
+  days: readonly Pick<ReviewDay, "date" | "eatenKcal" | "proteinG" | "carbsG" | "fatG" | "baselineKcal">[],
+  window: Pick<ReviewWindow, "start" | "end">,
+): FoodMacroAverages {
+  const qualifying = days.filter(
+    (day) => localDateInReviewWindow(day.date, window) && countsForFoodMacroAverage(day.eatenKcal, day.baselineKcal),
+  );
+  if (qualifying.length === 0) return { days: 0, avgProteinG: null, avgCarbsG: null, avgFatG: null };
+  return {
+    days: qualifying.length,
+    avgProteinG: mean(qualifying.map((day) => macroGrams(day.proteinG))),
+    avgCarbsG: mean(qualifying.map((day) => macroGrams(day.carbsG))),
+    avgFatG: mean(qualifying.map((day) => macroGrams(day.fatG))),
+  };
+}
+
+/** Whole grams, or an em dash when the window has no qualifying day. */
+export function formatFoodMacroGrams(grams: number | null): string {
+  if (grams == null || !Number.isFinite(grams)) return "—";
+  return `${Math.round(Math.max(0, grams))}g`;
+}
+
+/** "Avg P 120g · C 180g · F 55g", matching the Food Consumption footer. */
+export function formatFoodMacroLine(averages: FoodMacroAverages): string {
+  return `Avg P ${formatFoodMacroGrams(averages.avgProteinG)} · C ${formatFoodMacroGrams(averages.avgCarbsG)} · F ${formatFoodMacroGrams(averages.avgFatG)}`;
+}
+
+function localDateInReviewWindow(date: string, window: Pick<ReviewWindow, "start" | "end">): boolean {
+  if (!isIsoDate(date) || !isIsoDate(window.start) || !isIsoDate(window.end)) return false;
+  return window.start <= date && date <= window.end;
+}
+
+function macroGrams(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, value);
+}
+
 export interface EnergySummary {
   avgKcal: number;
   /** Latest day's maintenance baseline. Steady windows use this for the reference line. */

@@ -4,6 +4,8 @@ import Svg, { Circle, Line, Path, Rect, Text as SvgText } from "react-native-svg
 import {
   formatBalanceStat,
   formatEnergyStat,
+  formatFoodMacroGrams,
+  formatFoodMacroLine,
   formatFoodStat,
   formatReviewKcal,
   formatWeightHeader,
@@ -12,6 +14,7 @@ import {
   weightSegments,
   type BalanceSummary,
   type EnergySummary,
+  type FoodMacroAverages,
   type FoodSummary,
   type ReviewBucket,
   type ReviewDay,
@@ -45,17 +48,28 @@ export function CalorieBalanceCard({ buckets, summary }: { buckets: ReviewBucket
   );
 }
 
-export function FoodConsumptionCard({ buckets, summary }: { buckets: ReviewBucket[]; summary: FoodSummary }) {
-  const protein = Math.round(summary.avgProteinG);
-  const carbs = Math.round(summary.avgCarbsG);
+export function FoodConsumptionCard({
+  buckets,
+  summary,
+  macros,
+}: {
+  buckets: ReviewBucket[];
+  summary: FoodSummary;
+  macros: FoodMacroAverages;
+}) {
+  const protein = formatFoodMacroGrams(macros.avgProteinG);
+  const carbs = formatFoodMacroGrams(macros.avgCarbsG);
+  const fat = formatFoodMacroGrams(macros.avgFatG);
   return (
-    <View style={styles.card} accessibilityLabel={`Food Consumption, ${formatFoodStat(summary.avgKcal)}`}>
+    <View style={styles.card} accessibilityLabel={`Food Consumption, ${formatFoodStat(summary.avgKcal)}, ${formatFoodMacroLine(macros)}`}>
       <CardHeader title="Food Consumption" stat={formatFoodStat(summary.avgKcal)} statColor="#F4F6F7" />
       <ChartHost>{(width) => <FoodChart buckets={buckets} width={width} />}</ChartHost>
       <Text style={styles.footer}>
-        Avg <Text style={[styles.footerMark, { color: colors.protein }]}>P</Text> {protein}g
+        Avg <Text style={[styles.footerMark, { color: colors.protein }]}>P</Text> {protein}
         {" · "}
-        <Text style={[styles.footerMark, { color: colors.carbs }]}>C</Text> {carbs}g
+        <Text style={[styles.footerMark, { color: colors.carbs }]}>C</Text> {carbs}
+        {" · "}
+        <Text style={[styles.footerMark, { color: colors.fat }]}>F</Text> {fat}
       </Text>
     </View>
   );

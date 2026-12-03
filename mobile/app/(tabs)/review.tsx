@@ -7,6 +7,7 @@ import {
   buildReviewBuckets,
   canStepReviewForward,
   energySummary,
+  foodMacroAverages,
   foodSummary,
   formatReviewRange,
   REVIEW_SPANS,
@@ -69,6 +70,7 @@ export default function ReviewScreen() {
   const buckets = days ? buildReviewBuckets(days, span) : [];
   const balance = days ? balanceSummary(days) : null;
   const food = days ? foodSummary(days) : null;
+  const macros = days ? foodMacroAverages(days, range) : null;
   const energy = days ? energySummary(days) : null;
 
   return (
@@ -134,12 +136,12 @@ export default function ReviewScreen() {
               .finally(() => setReconnecting(false));
           }}
         />
-        {!days || !balance || !food || !energy ? (
+        {!days || !balance || !food || !macros || !energy ? (
           <ActivityIndicator color={MINT} style={styles.spinner} />
         ) : (
           <>
             <CalorieBalanceCard buckets={buckets} summary={balance} />
-            <FoodConsumptionCard buckets={buckets} summary={food} />
+            <FoodConsumptionCard buckets={buckets} summary={food} macros={macros} />
             <EnergyBurnCard buckets={buckets} summary={energy} />
             <WeightCard days={days} buckets={buckets} />
           </>

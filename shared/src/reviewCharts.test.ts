@@ -7,11 +7,15 @@ import {
   buildReviewBuckets,
   buildReviewDay,
   canStepReviewForward,
+  countsForFoodMacroAverage,
   eachCalendarDate,
   energySummary,
+  foodMacroAverages,
   foodSummary,
   formatBalanceStat,
   formatEnergyStat,
+  formatFoodMacroGrams,
+  formatFoodMacroLine,
   formatFoodStat,
   formatReviewRange,
   formatWeightHeader,
@@ -286,6 +290,180 @@ describe("food consumption", () => {
     expect(summary).toEqual({ avgKcal: 1500, avgProteinG: 75, avgCarbsG: 150 });
     expect(formatFoodStat(summary.avgKcal)).toBe("Avg 1,500 kcal");
     expect(foodSummary([day({ date: "2026-11-22" }, settings)])).toEqual({ avgKcal: 0, avgProteinG: 0, avgCarbsG: 0 });
+  });
+
+  it("averages protein, carbs, and fat across days that reach half of baseline", () => {
+    const settings = plan({ type: "maintain" });
+    const window = reviewWindow("7d", "2026-11-22");
+    expect(window).toEqual({ span: "7d", start: "2026-11-16", end: "2026-11-22" });
+    const averages = foodMacroAverages(
+      [
+        day({ date: "2026-11-20", eatenKcal: 1800, proteinG: 120, carbsG: 150, fatG: 40 }, settings),
+        day({ date: "2026-11-21", eatenKcal: 2200, proteinG: 80, carbsG: 210, fatG: 70 }, settings),
+        day({ date: "2026-11-22", eatenKcal: 1000, proteinG: 60, carbsG: 90, fatG: 30 }, settings),
+        day({ date: "2026-11-15", eatenKcal: 2000, proteinG: 0, carbsG: 0, fatG: 0 }, settings),
+      ],
+      window,
+    );
+    expect(averages.days).toBe(3);
+    expect(averages.avgProteinG).toBeCloseTo(260 / 3);
+    expect(averages.avgCarbsG).toBe(150);
+    expect(averages.avgFatG).toBeCloseTo(140 / 3);
+    expect(formatFoodMacroLine(averages)).toBe("Avg P 87g · C 150g · F 47g");
+    expect(averages.avgProteinG).not.toBeNaN();
+  });
+
+  it("drops days under half of baseline, including empty and partial days, and keeps a day at half", () => {
+    const settings = plan({ type: "maintain" });
+    const window = reviewWindow("7d", "2026-11-22");
+    const unlogged = day({ date: "2026-11-18", eatenKcal: 0, proteinG: 10, carbsG: 10, fatG: 10 }, settings);
+    const partial = day({ date: "2026-11-19", eatenKcal: 999, proteinG: 200, carbsG: 200, fatG: 200 }, settings);
+    const half = day({ date: "2026-11-20", eatenKcal: 1000, proteinG: 40, carbsG: 50, fatG: 20 }, settings);
+    const justOver = day({ date: "2026-11-21", eatenKcal: 1001, proteinG: 50, carbsG: 60, fatG: 30 }, settings);
+    const full = day({ date: "2026-11-22", eatenKcal: 2500, proteinG: 90, carbsG: 100, fatG: 40 }, settings);
+    expect(unlogged.baselineKcal).toBe(2000);
+    expect(countsForFoodMacroAverage(unlogged.eatenKcal, unlogged.baselineKcal)).toBe(false);
+    expect(countsForFoodMacroAverage(partial.eatenKcal, partial.baselineKcal)).toBe(false);
+    expect(countsForFoodMacroAverage(half.eatenKcal, half.baselineKcal)).toBe(true);
+    expect(countsForFoodMacroAverage(999.4, 2000)).toBe(false);
+    expect(day({ date: "2026-11-20", eatenKcal: 999.6 }, settings).eatenKcal).toBe(1000);
+
+    const averages = foodMacroAverages([unlogged, partial, half, justOver, full], window);
+    expect(averages).toEqual({ days: 3, avgProteinG: 60, avgCarbsG: 70, avgFatG: 30 });
+
+    const oddBaseline = foodMacroAverages(
+      [
+        { date: "2026-11-20", eatenKcal: 1000, proteinG: 80, carbsG: 80, fatG: 80, baselineKcal: 2001 },
+        { date: "2026-11-21", eatenKcal: 1001, proteinG: 40, carbsG: 20, fatG: 10, baselineKcal: 2001 },
+      ],
+      window,
+    );
+    expect(oddBaseline).toEqual({ days: 1, avgProteinG: 40, avgCarbsG: 20, avgFatG: 10 });
+
+    const deficit = plan({ type: "deficit", amount: 500 });
+    const belowBaseline = day({ date: "2026-11-20", eatenKcal: 900, proteinG: 30, carbsG: 40, fatG: 20 }, deficit);
+    expect(belowBaseline).toMatchObject({ baselineKcal: 2000, consumptionTargetKcal: 1500 });
+    expect(countsForFoodMacroAverage(belowBaseline.eatenKcal, belowBaseline.baselineKcal)).toBe(false);
+    const met = day({ date: "2026-11-21", eatenKcal: 1000, proteinG: 70, carbsG: 90, fatG: 30 }, deficit);
+    expect(foodMacroAverages([belowBaseline, met], window)).toEqual({ days: 1, avgProteinG: 70, avgCarbsG: 90, avgFatG: 30 });
+  });
+
+  it("returns a dash and no NaN when no day qualifies", () => {
+    const settings = plan({ type: "maintain" });
+    const window = reviewWindow("7d", "2026-11-22");
+    const none = foodMacroAverages(
+      [
+        day({ date: "2026-11-20", eatenKcal: 0, proteinG: 10, carbsG: 10, fatG: 10 }, settings),
+        day({ date: "2026-11-21", eatenKcal: 400, proteinG: 30, carbsG: 40, fatG: 15 }, settings),
+      ],
+      window,
+    );
+    expect(none).toEqual({ days: 0, avgProteinG: null, avgCarbsG: null, avgFatG: null });
+    expect(formatFoodMacroLine(none)).toBe("Avg P — · C — · F —");
+    expect(formatFoodMacroGrams(null)).toBe("—");
+    expect(formatFoodMacroGrams(Number.NaN)).toBe("—");
+    expect(formatFoodMacroLine({ days: 0, avgProteinG: Number.NaN, avgCarbsG: Number.NaN, avgFatG: Number.NaN })).toBe(
+      "Avg P — · C — · F —",
+    );
+    expect(foodMacroAverages([], window)).toEqual(none);
+
+    const guarded = foodMacroAverages(
+      [
+        { date: "2026-11-20", eatenKcal: 1800, proteinG: 100, carbsG: 100, fatG: 40, baselineKcal: 0 },
+        { date: "2026-11-21", eatenKcal: 1800, proteinG: 100, carbsG: 100, fatG: 40, baselineKcal: -50 },
+        { date: "2026-11-22", eatenKcal: Number.NaN, proteinG: 100, carbsG: 100, fatG: 40, baselineKcal: 2000 },
+      ],
+      window,
+    );
+    expect(guarded.days).toBe(0);
+    expect(guarded.avgProteinG).toBeNull();
+    expect([guarded.avgProteinG, guarded.avgCarbsG, guarded.avgFatG].some((value) => typeof value === "number" && Number.isNaN(value))).toBe(
+      false,
+    );
+
+    const zeroBaseline = {
+      ...snapshotForDate(plan({ type: "maintain" }), "2026-11-20"),
+      maintenanceCalories: 0,
+    };
+    const cleared = day({ date: "2026-11-20", eatenKcal: 1500, proteinG: 80, carbsG: 80, fatG: 40, storedSnapshot: zeroBaseline }, settings);
+    expect(cleared.baselineKcal).toBe(0);
+    expect(foodMacroAverages([cleared], window).avgFatG).toBeNull();
+
+    const finiteMacros = foodMacroAverages(
+      [
+        { date: "2026-11-20", eatenKcal: 2000, proteinG: Number.NaN, carbsG: 100, fatG: 40, baselineKcal: 2000 },
+        { date: "2026-11-21", eatenKcal: 2000, proteinG: 80, carbsG: 120, fatG: 20, baselineKcal: 2000 },
+      ],
+      window,
+    );
+    expect(finiteMacros.avgProteinG).toBe(40);
+    expect(Number.isNaN(finiteMacros.avgProteinG)).toBe(false);
+  });
+
+  it("uses each local day's baseline and stays on calendar dates", () => {
+    const current = plan({ type: "maintain" }, 2400);
+    const window = reviewWindow("30d", TODAY);
+    expect(window.start).toBe("2026-10-31");
+    const pastLow: DayPlanSnapshot = {
+      ...snapshotForDate(plan({ type: "maintain" }, 1800), "2026-11-20"),
+      maintenanceCalories: 1800,
+    };
+    const pastHigh: DayPlanSnapshot = {
+      ...snapshotForDate(plan({ type: "maintain" }, 3000), "2026-11-21"),
+      maintenanceCalories: 3000,
+    };
+    const todayStored: DayPlanSnapshot = {
+      ...snapshotForDate(plan({ type: "maintain" }, 1000), TODAY),
+      maintenanceCalories: 1000,
+    };
+    const low = day({ date: "2026-11-20", eatenKcal: 900, proteinG: 45, carbsG: 80, fatG: 20, storedSnapshot: pastLow }, current);
+    const high = day({ date: "2026-11-21", eatenKcal: 1400, proteinG: 100, carbsG: 120, fatG: 50, storedSnapshot: pastHigh }, current);
+    const today = day({ date: TODAY, eatenKcal: 1200, proteinG: 55, carbsG: 70, fatG: 25, storedSnapshot: todayStored }, current);
+    expect(low.baselineKcal).toBe(1800);
+    expect(high.baselineKcal).toBe(3000);
+    expect(today.baselineKcal).toBe(2400);
+    expect(countsForFoodMacroAverage(low.eatenKcal, low.baselineKcal)).toBe(true);
+    expect(countsForFoodMacroAverage(high.eatenKcal, high.baselineKcal)).toBe(false);
+    expect(countsForFoodMacroAverage(today.eatenKcal, today.baselineKcal)).toBe(true);
+
+    const outside = day({ date: "2026-10-30", eatenKcal: 3000, proteinG: 400, carbsG: 400, fatG: 400 }, current);
+    const averages = foodMacroAverages([low, high, today, outside], window);
+    expect(averages).toEqual({ days: 2, avgProteinG: 50, avgCarbsG: 75, avgFatG: 22.5 });
+
+    const spring = reviewWindow("7d", "2026-03-09");
+    expect(spring).toEqual({ span: "7d", start: "2026-03-03", end: "2026-03-09" });
+    expect(eachCalendarDate("2026-03-07", "2026-03-09")).toEqual(["2026-03-07", "2026-03-08", "2026-03-09"]);
+    const springDays = [
+      { date: "2026-03-07", eaten: 1000, baseline: 2000, protein: 40, carbs: 50, fat: 20 },
+      { date: "2026-03-08", eaten: 799, baseline: 1600, protein: 99, carbs: 99, fat: 99 },
+      { date: "2026-03-09", eaten: 1200, baseline: 2400, protein: 80, carbs: 70, fat: 30 },
+    ].map(({ date, eaten, baseline, protein, carbs, fat }) => {
+      const stored: DayPlanSnapshot = {
+        ...snapshotForDate(plan({ type: "maintain" }, baseline), date),
+        maintenanceCalories: baseline,
+      };
+      return day({ date, eatenKcal: eaten, proteinG: protein, carbsG: carbs, fatG: fat, storedSnapshot: stored }, plan({ type: "maintain" }, 2000));
+    });
+    expect(springDays.map((entry) => entry.date)).toEqual(["2026-03-07", "2026-03-08", "2026-03-09"]);
+    expect(springDays.map((entry) => entry.baselineKcal)).toEqual([2000, 1600, 2400]);
+    const stamped = {
+      date: "2026-03-08T00:00:00.000Z",
+      eatenKcal: 5000,
+      proteinG: 500,
+      carbsG: 500,
+      fatG: 500,
+      baselineKcal: 2000,
+    };
+    const before = day({ date: "2026-03-02", eatenKcal: 2000, proteinG: 1, carbsG: 1, fatG: 1 }, plan({ type: "maintain" }));
+    const springAverage = foodMacroAverages([...springDays, stamped, before], spring);
+    expect(springAverage).toEqual({ days: 2, avgProteinG: 60, avgCarbsG: 60, avgFatG: 25 });
+    expect(foodMacroAverages(springDays, { start: "2026-03-09", end: "2026-03-07" }).days).toBe(0);
+    expect(foodMacroAverages(springDays, { start: "not-a-date", end: "2026-03-09" })).toEqual({
+      days: 0,
+      avgProteinG: null,
+      avgCarbsG: null,
+      avgFatG: null,
+    });
   });
 });
 
