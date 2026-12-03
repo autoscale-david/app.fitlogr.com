@@ -7,6 +7,7 @@ import { localCaptureFromExif } from "@fitlogr/shared";
 import { MealPhotoConsent } from "./MealPhotoConsent";
 import { openFitlogrDatabase } from "../services/db";
 import { localDateISO } from "../services/dates";
+import { dailyDebugLogRoute } from "../services/debugLogRoute";
 import { formatDayPhotoSummary, summarizeAuditDay, type DayPhotoSummary } from "../services/engine/auditQuery";
 import { isExpoGo } from "../services/expoGo";
 import { useStore } from "../services/store";
@@ -141,7 +142,7 @@ export function MealPhotoPicker({ selectedDate = localDateISO(), onManual }: { s
       ) : null}
       <Pressable
         style={styles.debugLink}
-        onPress={() => router.push("/settings/debug")}
+        onPress={() => router.push(dailyDebugLogRoute(selectedDate))}
         hitSlop={8}
         accessibilityRole="button"
         accessibilityLabel="View Debug Log"
