@@ -1,7 +1,11 @@
-import { useState, type ReactNode } from "react";
-import { StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { useRef, useState, type ReactNode } from "react";
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { GestureDetector, useExclusiveGestures, usePanGesture, useTapGesture, type NativeGesture } from "react-native-gesture-handler";
 import Svg, { Circle, Line, Path, Rect, Text as SvgText } from "react-native-svg";
 import {
+  CHART_SCRUB_ACTIVATE_X,
+  CHART_SCRUB_FAIL_Y,
+  ENERGY_PLOT_GUTTER,
   formatBalanceStat,
   formatEnergyStat,
   formatFoodMacroGrams,
@@ -10,14 +14,22 @@ import {
   formatReviewKcal,
   formatWeightHeader,
   kgToLb,
+  localPointerX,
   macroCalorieSegments,
+  nearestReviewBucketIndex,
+  placeReviewOverlay,
+  reviewBucketAnchorX,
+  reviewSelectionCopy,
   weightSegments,
   type BalanceSummary,
   type EnergySummary,
   type FoodMacroAverages,
   type FoodSummary,
   type ReviewBucket,
+  type ReviewChartKind,
   type ReviewDay,
+  type ReviewMetricTone,
+  type UnitSystem,
 } from "@fitlogr/shared";
 import { colors } from "../theme";
 
@@ -32,12 +44,73 @@ const GRID = "rgba(255,255,255,0.07)";
 const MUTED = "#8B919A";
 
 const TONE = { green: MINT, yellow: YELLOW, red: RED } as const;
+const METRIC_COLOR: Record<ReviewMetricTone, string> = {
+  green: MINT,
+  yellow: YELLOW,
+  red: RED,
+  food: "#F4F6F7",
+  energy: MINT,
+  weight: WEIGHT,
+  empty: MUTED,
+};
+const PILL = "#0C0D10";
+const PILL_BORDER = "rgba(255,255,255,0.34)";
 
-export function CalorieBalanceCard({ buckets, summary }: { buckets: ReviewBucket[]; summary: BalanceSummary }) {
+type HoverPoint = {
+  locationX?: number;
+  locationY?: number;
+  offsetX?: number;
+  offsetY?: number;
+  pointerType?: string;
+  buttons?: number;
+};
+
+function localPointerAxis(point: HoverPoint, axis: "x" | "y"): number | null {
+  const primary = axis === "x" ? point.locationX : point.locationY;
+  const fallback = axis === "x" ? point.offsetX : point.offsetY;
+  if (typeof primary === "number" && Number.isFinite(primary)) return primary;
+  if (typeof fallback === "number" && Number.isFinite(fallback)) return fallback;
+  return null;
+}
+
+export type ReviewChartControls = {
+  selectedIndex: number | null;
+  scrollGesture: NativeGesture;
+  onSelect: (index: number, committed: boolean) => void;
+  onHoverEnd: () => void;
+  onOpenLog: (date: string) => void;
+};
+
+export function CalorieBalanceCard({
+  buckets,
+  summary,
+  selectedIndex,
+  scrollGesture,
+  onSelect,
+  onHoverEnd,
+  onOpenLog,
+}: { buckets: ReviewBucket[]; summary: BalanceSummary } & ReviewChartControls) {
   return (
     <View style={styles.card} accessibilityLabel={`Calorie Balance, ${formatBalanceStat(summary.avgNetKcal)}`}>
       <CardHeader title="Calorie Balance" stat={formatBalanceStat(summary.avgNetKcal)} statColor={TONE[summary.tone]} />
-      <ChartHost>{(width) => <BalanceChart buckets={buckets} width={width} />}</ChartHost>
+      <ChartHost>
+        {(width) => (
+          <ChartScrub
+            kind="balance"
+            buckets={buckets}
+            width={width}
+            hitLeft={0}
+            selectedIndex={selectedIndex}
+            unit="imperial"
+            scrollGesture={scrollGesture}
+            onSelect={onSelect}
+            onHoverEnd={onHoverEnd}
+            onOpenLog={onOpenLog}
+          >
+            <BalanceChart buckets={buckets} width={width} />
+          </ChartScrub>
+        )}
+      </ChartHost>
       <Legend
         items={[
           { swatch: "square", color: BURN, label: "Burn" },
@@ -52,18 +125,40 @@ export function FoodConsumptionCard({
   buckets,
   summary,
   macros,
+  selectedIndex,
+  scrollGesture,
+  onSelect,
+  onHoverEnd,
+  onOpenLog,
 }: {
   buckets: ReviewBucket[];
   summary: FoodSummary;
   macros: FoodMacroAverages;
-}) {
+} & ReviewChartControls) {
   const protein = formatFoodMacroGrams(macros.avgProteinG);
   const carbs = formatFoodMacroGrams(macros.avgCarbsG);
   const fat = formatFoodMacroGrams(macros.avgFatG);
   return (
     <View style={styles.card} accessibilityLabel={`Food Consumption, ${formatFoodStat(summary.avgKcal)}, ${formatFoodMacroLine(macros)}`}>
       <CardHeader title="Food Consumption" stat={formatFoodStat(summary.avgKcal)} statColor="#F4F6F7" />
-      <ChartHost>{(width) => <FoodChart buckets={buckets} width={width} />}</ChartHost>
+      <ChartHost>
+        {(width) => (
+          <ChartScrub
+            kind="food"
+            buckets={buckets}
+            width={width}
+            hitLeft={0}
+            selectedIndex={selectedIndex}
+            unit="imperial"
+            scrollGesture={scrollGesture}
+            onSelect={onSelect}
+            onHoverEnd={onHoverEnd}
+            onOpenLog={onOpenLog}
+          >
+            <FoodChart buckets={buckets} width={width} />
+          </ChartScrub>
+        )}
+      </ChartHost>
       <Text style={styles.footer}>
         Avg <Text style={[styles.footerMark, { color: colors.protein }]}>P</Text> {protein}
         {" · "}
@@ -75,11 +170,36 @@ export function FoodConsumptionCard({
   );
 }
 
-export function EnergyBurnCard({ buckets, summary }: { buckets: ReviewBucket[]; summary: EnergySummary }) {
+export function EnergyBurnCard({
+  buckets,
+  summary,
+  selectedIndex,
+  scrollGesture,
+  onSelect,
+  onHoverEnd,
+  onOpenLog,
+}: { buckets: ReviewBucket[]; summary: EnergySummary } & ReviewChartControls) {
   return (
     <View style={styles.card} accessibilityLabel={`Energy Burn, ${formatEnergyStat(summary.avgKcal)}`}>
       <CardHeader title="Energy Burn" stat={formatEnergyStat(summary.avgKcal)} statColor={MINT} />
-      <ChartHost>{(width) => <EnergyChart buckets={buckets} width={width} />}</ChartHost>
+      <ChartHost>
+        {(width) => (
+          <ChartScrub
+            kind="energy"
+            buckets={buckets}
+            width={width}
+            hitLeft={ENERGY_PLOT_GUTTER}
+            selectedIndex={selectedIndex}
+            unit="imperial"
+            scrollGesture={scrollGesture}
+            onSelect={onSelect}
+            onHoverEnd={onHoverEnd}
+            onOpenLog={onOpenLog}
+          >
+            <EnergyChart buckets={buckets} width={width} />
+          </ChartScrub>
+        )}
+      </ChartHost>
       <Legend
         items={[
           { swatch: "square", color: BURN, label: "Baseline" },
@@ -90,12 +210,38 @@ export function EnergyBurnCard({ buckets, summary }: { buckets: ReviewBucket[]; 
   );
 }
 
-export function WeightCard({ days, buckets }: { days: ReviewDay[]; buckets: ReviewBucket[] }) {
+export function WeightCard({
+  days,
+  buckets,
+  unit,
+  selectedIndex,
+  scrollGesture,
+  onSelect,
+  onHoverEnd,
+  onOpenLog,
+}: { days: ReviewDay[]; buckets: ReviewBucket[]; unit: UnitSystem } & ReviewChartControls) {
   const stat = formatWeightHeader(days);
   return (
     <View style={styles.card} accessibilityLabel={`Weight, ${stat}`}>
       <CardHeader title="Weight" stat={stat} statColor="#C9DCFB" />
-      <ChartHost>{(width) => <WeightChart buckets={buckets} width={width} />}</ChartHost>
+      <ChartHost>
+        {(width) => (
+          <ChartScrub
+            kind="weight"
+            buckets={buckets}
+            width={width}
+            hitLeft={0}
+            selectedIndex={selectedIndex}
+            unit={unit}
+            scrollGesture={scrollGesture}
+            onSelect={onSelect}
+            onHoverEnd={onHoverEnd}
+            onOpenLog={onOpenLog}
+          >
+            <WeightChart buckets={buckets} width={width} selectedIndex={selectedIndex} />
+          </ChartScrub>
+        )}
+      </ChartHost>
     </View>
   );
 }
@@ -123,6 +269,156 @@ function ChartHost({ children }: { children: (width: number) => ReactNode }) {
       }}
     >
       {width > 0 ? children(width) : null}
+    </View>
+  );
+}
+
+function ChartScrub({
+  kind,
+  buckets,
+  width,
+  hitLeft,
+  selectedIndex,
+  unit,
+  scrollGesture,
+  onSelect,
+  onHoverEnd,
+  onOpenLog,
+  children,
+}: {
+  kind: ReviewChartKind;
+  buckets: ReviewBucket[];
+  width: number;
+  hitLeft: number;
+  selectedIndex: number | null;
+  unit: UnitSystem;
+  scrollGesture: NativeGesture;
+  onSelect: (index: number, committed: boolean) => void;
+  onHoverEnd: () => void;
+  onOpenLog: (date: string) => void;
+  children: ReactNode;
+}) {
+  const selected = selectedIndex != null && selectedIndex >= 0 && selectedIndex < buckets.length ? selectedIndex : null;
+  const selectedBucket = selected != null ? buckets[selected] : undefined;
+  const copy = selectedBucket ? reviewSelectionCopy(kind, selectedBucket, unit) : null;
+  const anchor = selected != null ? reviewBucketAnchorX(selected, buckets.length, width, hitLeft) : null;
+  const [measured, setMeasured] = useState<{ line: string; width: number } | null>(null);
+  const estimated = copy ? Math.round(copy.line.length * 7.15 + 22) : 0;
+  const pillWidth = measured && copy && measured.line === copy.line && measured.width > 0 ? measured.width : estimated;
+  const placement = anchor != null && copy ? placeReviewOverlay(anchor, pillWidth, width) : null;
+  const selectAtRef = useRef<(x: number, committed: boolean) => void>(() => undefined);
+  selectAtRef.current = (x, committed) => {
+    const index = nearestReviewBucketIndex(x, buckets.length, width, hitLeft);
+    if (index == null) return;
+    onSelect(index, committed);
+  };
+  const onHoverEndRef = useRef(onHoverEnd);
+  onHoverEndRef.current = onHoverEnd;
+  const touching = useRef(false);
+  const pointerDown = useRef<{ x: number; y: number } | null>(null);
+
+  const pan = usePanGesture({
+    disableReanimated: true,
+    activeOffsetX: [-CHART_SCRUB_ACTIVATE_X, CHART_SCRUB_ACTIVATE_X],
+    failOffsetY: [-CHART_SCRUB_FAIL_Y, CHART_SCRUB_FAIL_Y],
+    block: scrollGesture,
+    activeCursor: "crosshair",
+    onActivate: (event) => selectAtRef.current(event.x, true),
+    onUpdate: (event) => selectAtRef.current(event.x, true),
+  });
+  const tap = useTapGesture({
+    disableReanimated: true,
+    maxDistance: 14,
+    onDeactivate: (event) => {
+      if (!event.canceled) selectAtRef.current(event.x, true);
+    },
+  });
+  const gesture = useExclusiveGestures(pan, tap);
+
+  function hoverAt(point: HoverPoint) {
+    if (touching.current) return;
+    if (point.pointerType && point.pointerType !== "mouse") return;
+    if (point.buttons) return;
+    const x = localPointerX(point);
+    if (x == null) return;
+    selectAtRef.current(x, false);
+  }
+
+  function endHover() {
+    if (!touching.current) onHoverEndRef.current();
+  }
+
+  return (
+    <View
+      style={styles.scrub}
+      onMouseLeave={endHover}
+      onTouchStart={() => {
+        touching.current = true;
+      }}
+      onTouchEnd={() => {
+        requestAnimationFrame(() => {
+          touching.current = false;
+        });
+      }}
+      onTouchCancel={() => {
+        touching.current = false;
+      }}
+    >
+      <GestureDetector gesture={gesture} touchAction="pan-y" userSelect="none">
+        <View
+          style={StyleSheet.absoluteFill}
+          collapsable={false}
+          onPointerDown={(event) => {
+            const x = localPointerX(event.nativeEvent);
+            const y = localPointerAxis(event.nativeEvent, "y");
+            pointerDown.current = x == null || y == null ? null : { x, y };
+          }}
+          onPointerMove={(event) => hoverAt(event.nativeEvent)}
+          {...{ onMouseMove: (event: { nativeEvent: HoverPoint }) => hoverAt(event.nativeEvent) }}
+          onClick={(event) => {
+            const point = event.nativeEvent as HoverPoint;
+            if (point.pointerType && point.pointerType !== "mouse") return;
+            const x = localPointerX(point);
+            if (x == null) return;
+            selectAtRef.current(x, true);
+          }}
+          onPointerUp={(event) => {
+            if (event.nativeEvent.pointerType && event.nativeEvent.pointerType !== "mouse") return;
+            const x = localPointerX(event.nativeEvent);
+            const y = localPointerAxis(event.nativeEvent, "y");
+            const start = pointerDown.current;
+            pointerDown.current = null;
+            if (x == null) return;
+            if (start && y != null && Math.hypot(x - start.x, y - start.y) > 14) return;
+            selectAtRef.current(x, true);
+          }}
+        >
+          {children}
+          {anchor != null ? <View pointerEvents="none" style={[styles.crosshair, { left: anchor - 0.75 }]} /> : null}
+        </View>
+      </GestureDetector>
+      {copy && placement && copy.logDate ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${copy.dateLabel}, ${copy.metricLabel}. Open this day`}
+          onPress={() => onOpenLog(copy.logDate)}
+          onLayout={(event) => {
+            const next = Math.round(event.nativeEvent.layout.width);
+            if (next > 0 && (measured?.line !== copy.line || measured.width !== next)) setMeasured({ line: copy.line, width: next });
+          }}
+          style={[styles.pill, { left: placement.left, maxWidth: width }]}
+        >
+          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={styles.pillText}>
+            {copy.dateLabel}
+            <Text style={styles.pillDot}> · </Text>
+            <Text style={{ color: METRIC_COLOR[copy.tone] }}>{copy.metricLabel}</Text>
+            <Text> ›</Text>
+          </Text>
+          <View pointerEvents="none" style={[styles.caretSlot, { left: placement.pointer - 7 }]}>
+            <View style={styles.caret} />
+          </View>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -213,7 +509,7 @@ function FoodChart({ buckets, width }: { buckets: ReviewBucket[]; width: number 
 function EnergyChart({ buckets, width }: { buckets: ReviewBucket[]; width: number }) {
   const n = buckets.length;
   if (n === 0) return <Svg width={width} height={PLOT + AXIS} />;
-  const gutter = 38;
+  const gutter = ENERGY_PLOT_GUTTER;
   const plotW = Math.max(1, width - gutter);
   const labeled = buckets.some((bucket) => bucket.activeLabel);
   const max = chartMax(buckets.map((bucket) => bucket.expenditureKcal));
@@ -297,7 +593,7 @@ function EnergyChart({ buckets, width }: { buckets: ReviewBucket[]; width: numbe
   );
 }
 
-function WeightChart({ buckets, width }: { buckets: ReviewBucket[]; width: number }) {
+function WeightChart({ buckets, width, selectedIndex }: { buckets: ReviewBucket[]; width: number; selectedIndex: number | null }) {
   const n = buckets.length;
   if (n === 0) return <Svg width={width} height={PLOT + AXIS} />;
   const slot = width / n;
@@ -329,6 +625,16 @@ function WeightChart({ buckets, width }: { buckets: ReviewBucket[]; width: numbe
       {pounds.map((value, index) =>
         value == null ? null : <Circle key={buckets[index]?.start ?? index} cx={point(index).x} cy={point(index).y} r={dot} fill={WEIGHT} />,
       )}
+      {selectedIndex != null && pounds[selectedIndex] != null ? (
+        <Circle
+          cx={point(selectedIndex).x}
+          cy={point(selectedIndex).y}
+          r={dot + 3.5}
+          fill="none"
+          stroke="#FFFFFF"
+          strokeWidth={1.75}
+        />
+      ) : null}
       <Axis buckets={buckets} slot={slot} />
     </Svg>
   );
@@ -484,6 +790,46 @@ const styles = StyleSheet.create({
   cardTitle: { color: "#FFFFFF", flexShrink: 1, fontSize: 17, fontWeight: "700" },
   cardStat: { flexShrink: 1, fontSize: 14, fontVariant: ["tabular-nums"], fontWeight: "600", textAlign: "right" },
   plot: { height: PLOT + AXIS, marginTop: 8 },
+  scrub: { flex: 1 },
+  crosshair: {
+    backgroundColor: "#FF4D4F",
+    borderRadius: 1,
+    height: PLOT,
+    position: "absolute",
+    top: 0,
+    width: 1.5,
+  },
+  pill: {
+    alignItems: "center",
+    backgroundColor: PILL,
+    borderColor: PILL_BORDER,
+    borderRadius: 999,
+    borderWidth: 1,
+    justifyContent: "center",
+    left: 0,
+    maxWidth: "100%",
+    paddingLeft: 12,
+    paddingRight: 11,
+    paddingVertical: 5,
+    position: "absolute",
+    top: 0,
+    zIndex: 4,
+  },
+  pillText: { color: "#FFFFFF", fontSize: 13, fontVariant: ["tabular-nums"], fontWeight: "600" },
+  pillDot: { color: "rgba(255,255,255,0.72)" },
+  caretSlot: { bottom: -6, height: 7, overflow: "hidden", position: "absolute", width: 14 },
+  caret: {
+    backgroundColor: PILL,
+    borderBottomWidth: 1,
+    borderColor: PILL_BORDER,
+    borderRightWidth: 1,
+    height: 12,
+    left: 1,
+    position: "absolute",
+    top: -8,
+    transform: [{ rotate: "45deg" }],
+    width: 12,
+  },
   footer: { color: MUTED, fontSize: 13, fontWeight: "600", marginTop: 6, textAlign: "center" },
   footerMark: { fontWeight: "800" },
   legend: { alignItems: "center", flexDirection: "row", gap: 16, justifyContent: "center", marginTop: 4 },

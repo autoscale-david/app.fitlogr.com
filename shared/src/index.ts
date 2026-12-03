@@ -2,6 +2,35 @@ export * from "./caloriePlan";
 export * from "./lockScreenSummary";
 export * from "./reviewCharts";
 export {
+  CHART_SCRUB_ACTIVATE_X,
+  CHART_SCRUB_FAIL_Y,
+  ENERGY_PLOT_GUTTER,
+  REVIEW_CHARTS,
+  chartGestureDecision,
+  formatReviewSelectionDate,
+  formatReviewSelectionLine,
+  formatReviewSelectionMetric,
+  formatReviewSelectionWeight,
+  localPointerX,
+  nearestReviewBucketIndex,
+  placeReviewOverlay,
+  reduceReviewSelection,
+  reviewBucketAnchorX,
+  reviewSelectionCopy,
+  reviewSelectionLogDate,
+  shouldPlaySelectionHaptic,
+  shouldSelectionHaptic,
+} from "./reviewChartSelection";
+export type {
+  ReviewChartKind,
+  ReviewChartSelection,
+  ReviewMetricTone,
+  ReviewOverlayPlacement,
+  ReviewSelectionAction,
+  ReviewSelectionBucket,
+  ReviewSelectionCopy,
+} from "./reviewChartSelection";
+export {
   KCAL_PER_KG,
   MIN_COMPLETE_INTAKE_KCAL,
   MIN_PERIOD_DAYS,

@@ -30,7 +30,8 @@ import { WeekStrip } from "../../components/WeekStrip";
 import { addDays, formatHeading, localDateISO, startOfWeek } from "../../services/dates";
 import { LOG_PHOTO_PRIME_BUDGET_MS, finishWithin, logPullScrollProps, reloadLogSelection } from "../../services/logRefresh";
 import { primeMealPhotos } from "../../services/photos/resolveDisplay";
-import { firstQueryValue, selectedLogDate, shouldApplyFocusDate } from "../../services/lockScreenLink";
+import { firstQueryValue } from "../../services/lockScreenLink";
+import { logDateAfterReviewNavigation, shouldApplyFocusDateWithReview, subscribeReviewLogDate } from "../../services/reviewLogNavigation";
 import type { DayLog, WeekDayStatus } from "../../services/db";
 import { useScreenRefresh } from "../../hooks/useScreenRefresh";
 import { useStore } from "../../services/store";
@@ -46,20 +47,27 @@ export default function LogScreen() {
   const insets = useSafeAreaInsets();
   const store = useStore();
   const today = localDateISO();
-  const params = useLocalSearchParams<{ date?: string | string[]; lock?: string | string[] }>();
+  const params = useLocalSearchParams<{ date?: string | string[]; lock?: string | string[]; review?: string | string[] }>();
   const dateParam = firstQueryValue(params.date);
   const lockParam = firstQueryValue(params.lock);
+  const reviewParam = firstQueryValue(params.review);
   const focusAtLock = useRef<string | null>(null);
-  const [selected, setSelected] = useState(today);
+  const focusAtReview = useRef<string | null>(null);
+  const [selected, setSelected] = useState(() => logDateAfterReviewNavigation(today, dateParam, reviewParam));
+  useEffect(() => subscribeReviewLogDate(setSelected), []);
   useEffect(() => {
     // Remember the focus date already on screen when a Lock Screen tap arrives.
     // A focus date that changes afterwards still moves the log.
+    // A Review chart names its own day the same way, so an older focus date cannot replace it.
     if (lockParam) focusAtLock.current = store.focusDate;
-    setSelected((current) => selectedLogDate(current, dateParam));
-  }, [dateParam, lockParam]);
+    if (reviewParam) focusAtReview.current = store.focusDate;
+    setSelected((current) => logDateAfterReviewNavigation(current, dateParam, reviewParam));
+  }, [dateParam, lockParam, reviewParam]);
   useEffect(() => {
-    if (shouldApplyFocusDate(lockParam, store.focusDate, focusAtLock.current)) setSelected(store.focusDate as string);
-  }, [store.focusDate, lockParam]);
+    if (shouldApplyFocusDateWithReview(reviewParam, store.focusDate, focusAtReview.current, lockParam, focusAtLock.current)) {
+      setSelected(store.focusDate as string);
+    }
+  }, [store.focusDate, lockParam, reviewParam]);
   useEffect(() => {
     if (!store.ready) return;
     void store.readLocal("setup_done").then((done) => {
